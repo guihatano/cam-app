@@ -42,6 +42,17 @@ def _recv_all(sock, n):
     return buf
 
 
+class _PictureDone(Exception):
+    """Interrompe o download quando a foto chegou inteira."""
+
+
+def _picture_size(buf):
+    """Tamanho do JPEG no header XM 0xFE do início de ``buf``, ou None."""
+    if len(buf) >= 16 and buf[:4] == b"\x00\x00\x01\xfe":
+        return struct.unpack_from("<I", buf, 12)[0]
+    return None
+
+
 class XMEyeClient:
     def __init__(self, host, port=34567, timeout=10):
         self.host = host
@@ -121,10 +132,16 @@ class XMEyeClient:
         return list(resp.get("OPFileQuery") or [])
 
     def search_recordings(self, date, channel=0, filetype="h264", max_pages=50):
-        """Lista todas as gravações do dia.
+        """Lista todas as gravações (vídeos) do dia."""
+        return self.search_files(date, filetype, channel=channel, max_pages=max_pages)
+
+    def search_files(self, date, filetype, channel=0, max_pages=50):
+        """Lista todos os arquivos do dia de um tipo: "h264" (vídeos) ou "jpg" (fotos de evento).
 
         A câmera limita cada OPFileQuery a ~64 resultados, então paginamos avançando
         o cursor para o EndTime do último arquivo até esgotar o dia (sem novidades).
+        Fotos têm BeginTime == EndTime; a consulta a partir do cursor repete as do
+        mesmo segundo, e o dedup por FileName descarta.
         """
         day_end = date.strftime("%Y-%m-%d 23:59:59")
         cursor = date.strftime("%Y-%m-%d 00:00:00")
@@ -152,6 +169,33 @@ class XMEyeClient:
             cursor = last_end
         files.sort(key=lambda f: f.get("BeginTime") or "")
         return files
+
+    def download_picture(self, filename, begin, end, idle_timeout=3):
+        """Baixa uma foto de evento (JPG do cartão) e devolve os bytes do JPEG, ou None.
+
+        A foto chega pelo mesmo OPPlayBack/DownloadStart dos vídeos, como um header
+        XM 0xFE de 16 bytes (tamanho do JPEG em u32 LE @ +12) seguido do JPEG. Para
+        assim que o JPEG chega inteiro, sem esperar o idle-timeout de fim de arquivo.
+        """
+        buf = bytearray()
+
+        def on_data(chunk):
+            buf.extend(chunk)
+            size = _picture_size(buf)
+            if size is not None and len(buf) >= 16 + size:
+                raise _PictureDone()
+
+        try:
+            self.download_recording(filename, begin, end, on_data, idle_timeout=idle_timeout)
+        except _PictureDone:
+            pass
+        size = _picture_size(buf)
+        if size is not None:
+            jpeg = bytes(buf[16:16 + size])
+        else:  # sem o header esperado: recorta do 1º SOI ao último EOI
+            soi, eoi = buf.find(b"\xff\xd8\xff"), buf.rfind(b"\xff\xd9")
+            jpeg = bytes(buf[soi:eoi + 2]) if 0 <= soi < eoi else b""
+        return jpeg if jpeg.startswith(b"\xff\xd8") else None
 
     def _recv_header(self):
         raw = _recv_all(self._sock, HEADER_SIZE)

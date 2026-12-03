@@ -33,6 +33,9 @@ class FakeXMEye:
     def search_recordings(self, day, *args, **kwargs):
         return list(self.files)
 
+    def search_files(self, day, filetype, *args, **kwargs):
+        return [] if filetype == "jpg" else list(self.files)
+
 
 @pytest.mark.parametrize("filename, expected", [
     ("/idea0/2026-12-03/001/14.35.00-14.40.00[R][@3dc1][0].h264", "R"),
@@ -309,3 +312,113 @@ def test_new_stream_stops_previous_one(auth_client, fake_camera, popen_spy):
     second.close()
     first.close()
     assert popen_spy[1].poll() is not None
+
+
+# ── Eventos e fotos ──────────────────────────────────────────────────────────
+
+from app import group_events  # noqa: E402
+
+
+def rec(start, end, t):
+    return {"start": "2024-05-10 " + start, "end": "2024-05-10 " + end,
+            "filename": f"/idea0/2024-05-10/001/x[{t}].h264", "type": t}
+
+
+def pic(hms):
+    ts = "2024-05-10 " + hms
+    return {"ts": ts, "end": ts, "filename": f"/idea1/2024-05-10/001/{hms}[M].jpg"}
+
+
+def test_group_events_merges_adjacent_motion_files_and_picks_first_photo():
+    recordings = [
+        rec("06:00:00", "06:02:58", "R"),
+        rec("06:02:58", "06:03:09", "M"),
+        rec("06:03:09", "06:03:22", "M"),     # colado: mesmo evento
+        rec("06:03:22", "06:05:00", "R"),
+        rec("06:05:00", "06:05:20", "A"),     # separado por R: outro evento
+        rec("06:05:23", "06:05:40", "M"),     # folga de 3 s: outro evento
+    ]
+    pictures = [pic("06:02:57"), pic("06:03:03"), pic("06:05:30")]
+
+    events = group_events(recordings, pictures)
+
+    assert events == [
+        {"start": "2024-05-10 06:02:58", "end": "2024-05-10 06:03:22", "type": "M",
+         "thumb": "2024-05-10 06:02:57"},
+        {"start": "2024-05-10 06:05:00", "end": "2024-05-10 06:05:20", "type": "A",
+         "thumb": None},
+        {"start": "2024-05-10 06:05:23", "end": "2024-05-10 06:05:40", "type": "M",
+         "thumb": "2024-05-10 06:05:30"},
+    ]
+
+
+def test_group_events_alarm_wins_type_when_merged():
+    events = group_events([rec("06:00:00", "06:00:10", "M"), rec("06:00:10", "06:00:20", "A")], [])
+
+    assert [(e["type"], e["end"]) for e in events] == [("A", "2024-05-10 06:00:20")]
+
+
+PICTURE_FILES = [
+    {"BeginTime": "2024-05-10 14:50:03", "EndTime": "2024-05-10 14:50:03",
+     "FileName": "/idea1/2024-05-10/001/14.50.03-14.50.03[M][@9][0].jpg"},
+]
+FAKE_JPEG = b"\xff\xd8\xff\xe0fake-jpeg\xff\xd9"
+
+
+class PictureFake(StreamingFake):
+    pictures = PICTURE_FILES
+    downloads = 0
+
+    def search_files(self, day, filetype, *args, **kwargs):
+        return list(self.pictures) if filetype == "jpg" else list(self.files)
+
+    def download_picture(self, filename, begin, end, idle_timeout=3):
+        PictureFake.downloads += 1
+        assert filename == PICTURE_FILES[0]["FileName"]
+        return FAKE_JPEG
+
+
+@pytest.fixture
+def picture_camera(monkeypatch, tmp_path):
+    PictureFake.downloads = 0
+    monkeypatch.setattr(app_module, "XMEyeClient", PictureFake)
+    monkeypatch.setattr(app_module, "THUMBS_DIR", str(tmp_path / "thumbs"))
+    return tmp_path / "thumbs"
+
+
+def test_api_recordings_includes_events_with_thumb(auth_client, picture_camera):
+    resp = auth_client.get("/api/recordings?date=2024-05-10")
+
+    data = resp.get_json()
+    assert len(data["recordings"]) == 3
+    assert data["events"] == [{"start": "2024-05-10 14:50:00", "end": "2024-05-10 14:52:00",
+                               "type": "M", "thumb": "2024-05-10 14:50:03"}]
+
+
+@pytest.mark.parametrize("ts", ["", "xx", "2024-05-10", "../../etc/passwd"])
+def test_thumb_invalid_ts(auth_client, picture_camera, ts):
+    assert auth_client.get("/api/thumb", query_string={"ts": ts}).status_code == 400
+
+
+def test_thumb_unknown_photo_is_404(auth_client, picture_camera):
+    resp = auth_client.get("/api/thumb", query_string={"ts": "2024-05-10 14:50:04"})
+
+    assert resp.status_code == 404
+    assert PictureFake.downloads == 0
+
+
+def test_thumb_downloads_once_and_caches_on_disk(auth_client, picture_camera):
+    first = auth_client.get("/api/thumb", query_string={"ts": "2024-05-10 14:50:03"})
+    second = auth_client.get("/api/thumb", query_string={"ts": "2024-05-10 14:50:03"})
+
+    assert first.status_code == 200
+    assert first.mimetype == "image/jpeg"
+    assert first.get_data() == FAKE_JPEG
+    assert "immutable" in first.headers["Cache-Control"]
+    assert second.get_data() == FAKE_JPEG
+    assert PictureFake.downloads == 1
+    assert (picture_camera / "2024-05-10_14-50-03.jpg").read_bytes() == FAKE_JPEG
+
+
+def test_thumb_requires_login(client, picture_camera):
+    assert client.get("/api/thumb", query_string={"ts": "2024-05-10 14:50:03"}).status_code == 401

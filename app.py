@@ -360,10 +360,16 @@ class CameraLoginError(Exception):
 
 
 def _fetch_day(day):
+    """Lista vídeos e fotos de evento do dia numa sessão só com a câmera."""
     with XMEyeClient(CAMERA_HOST) as client:
         if not client.login(CAMERA_USER, CAMERA_PASS):
             raise CameraLoginError("Camera login failed")
         files = client.search_recordings(day)
+        try:
+            pics = client.search_files(day, "jpg")
+        except Exception as e:  # sem fotos, a timeline funciona sem miniaturas
+            print(f"[recordings] não foi possível listar as fotos: {e}")
+            pics = []
     recordings = []
     for f in files:
         start = f.get("StartTime") or f.get("BeginTime") or f.get("STIME", "")
@@ -371,34 +377,86 @@ def _fetch_day(day):
         name  = f.get("FileName", "")
         recordings.append({"start": start, "end": end, "filename": name,
                            "type": record_type(name)})
-    return recordings
+    pictures = [{"ts": p.get("BeginTime", ""), "end": p.get("EndTime") or p.get("BeginTime", ""),
+                 "filename": p.get("FileName", "")} for p in pics]
+    pictures.sort(key=lambda p: p["ts"])
+    return {"recordings": recordings, "pictures": pictures}
 
 
-def _day_recordings(day, need=None):
-    """Gravações do dia (lista de dicts start/end/filename/type), com cache em memória.
+def _day_data(day, need=None):
+    """Vídeos e fotos do dia ({"recordings": [...], "pictures": [...]}), com cache em memória.
 
     ``need`` (datetime): horário que o chamador vai procurar; o cache serve se
     ele estiver antes do fim do último arquivo listado. Sem ``need``, hoje sempre
-    reconsulta (a régua quer ver as gravações novas) e dias passados usam o cache.
+    reconsulta (a timeline quer ver as gravações novas) e dias passados usam o cache.
     """
     key = day.isoformat()
     with _day_cache_lock:
         entry = _day_cache.get(key)
     if entry:
-        fetched, recordings = entry
+        fetched, data = entry
+        recordings = data["recordings"]
         if time.monotonic() - fetched < DAY_CACHE_TTL:
             if need is None and day != date.today():
-                return recordings
+                return data
             if need is not None and recordings and need < _parse_ts(recordings[-1]["end"]):
-                return recordings
-    recordings = _fetch_day(day)
+                return data
+    data = _fetch_day(day)
     with _day_cache_lock:
-        _day_cache[key] = (time.monotonic(), recordings)
-    return recordings
+        _day_cache[key] = (time.monotonic(), data)
+    return data
+
+
+def _day_recordings(day, need=None):
+    """Gravações (vídeos) do dia: lista de dicts start/end/filename/type."""
+    return _day_data(day, need)["recordings"]
 
 
 def _parse_ts(s):
     return datetime.strptime(s, TS_FMT)
+
+
+def group_events(recordings, pictures, gap=2):
+    """Eventos de movimento/alarme do dia, para os cards da timeline.
+
+    Arquivos M/A consecutivos (folga <= ``gap`` s, sem arquivo regular no meio)
+    viram um evento só; tipo "A" se algum deles for alarme. ``thumb`` é o horário
+    (BeginTime) da 1ª foto da câmera entre 1 s antes do início e o fim do evento,
+    ou None. Lista do mais antigo para o mais recente.
+    """
+    events = []
+    prev_was_event = False
+    for r in recordings:
+        if r["type"] not in ("M", "A"):
+            prev_was_event = False
+            continue
+        try:
+            start, end = _parse_ts(r["start"]), _parse_ts(r["end"])
+        except ValueError:
+            prev_was_event = False
+            continue
+        last = events[-1] if events else None
+        if prev_was_event and (start - last["end"]).total_seconds() <= gap:
+            last["end"] = max(last["end"], end)
+            if r["type"] == "A":
+                last["type"] = "A"
+        else:
+            events.append({"start": start, "end": end, "type": r["type"]})
+        prev_was_event = True
+
+    pics = []
+    for p in pictures:
+        try:
+            pics.append((_parse_ts(p["ts"]), p["ts"]))
+        except ValueError:
+            continue
+    out = []
+    for ev in events:
+        lo = ev["start"] - timedelta(seconds=1)
+        thumb = next((ts for t, ts in pics if lo <= t <= ev["end"]), None)
+        out.append({"start": ev["start"].strftime(TS_FMT), "end": ev["end"].strftime(TS_FMT),
+                    "type": ev["type"], "thumb": thumb})
+    return out
 
 
 def resolve_start(recordings, when):
@@ -429,13 +487,14 @@ def api_recordings():
         return jsonify({"error": "Invalid date format"}), 400
 
     try:
-        recordings = _day_recordings(day)
+        data = _day_data(day)
     except CameraLoginError as e:
         return jsonify({"error": str(e)}), 401
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
-    return jsonify({"date": date_str, "recordings": recordings})
+    return jsonify({"date": date_str, "recordings": data["recordings"],
+                    "events": group_events(data["recordings"], data["pictures"])})
 
 
 # ── Streaming da timeline ─────────────────────────────────────────────────────
@@ -676,6 +735,59 @@ def api_stream():
 
 RECORDINGS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "recordings")
 os.makedirs(RECORDINGS_DIR, exist_ok=True)
+# Fotos de evento baixadas da câmera (miniaturas dos cards); pode ser apagado à vontade
+THUMBS_DIR = os.path.join(RECORDINGS_DIR, "thumbs")
+_thumb_lock = threading.Lock()  # um download de foto por vez na câmera
+
+
+def _download_picture(pic):
+    with XMEyeClient(CAMERA_HOST) as client:
+        if not client.login(CAMERA_USER, CAMERA_PASS):
+            raise CameraLoginError("Camera login failed")
+        return client.download_picture(pic["filename"], pic["ts"], pic["end"])
+
+
+@app.route("/api/thumb")
+def api_thumb():
+    """Foto de evento da câmera cujo BeginTime é ``ts``, com cache em disco.
+
+    O arquivo é sempre resolvido pela lista de fotos da própria câmera, e o nome em
+    disco vem do horário validado: o cliente nunca manda nome de arquivo.
+    """
+    try:
+        ts = _parse_ts(request.args.get("ts", ""))
+    except ValueError:
+        return "ts inválido", 400
+
+    path = os.path.join(THUMBS_DIR, ts.strftime("%Y-%m-%d_%H-%M-%S") + ".jpg")
+    if not os.path.exists(path):
+        try:
+            pictures = _day_data(ts.date(), need=ts)["pictures"]
+        except CameraLoginError:
+            return "Falha no login da câmera", 502
+        except Exception as e:
+            return f"Erro ao listar fotos: {e}", 502
+        key = ts.strftime(TS_FMT)
+        pic = next((p for p in pictures if p["ts"] == key), None)
+        if not pic:
+            return "Foto não encontrada", 404
+        with _thumb_lock:
+            if not os.path.exists(path):
+                try:
+                    jpeg = _download_picture(pic)
+                except Exception as e:
+                    return f"Erro ao baixar a foto: {e}", 502
+                if not jpeg:
+                    return "A câmera não enviou a foto", 502
+                os.makedirs(THUMBS_DIR, exist_ok=True)
+                tmp = path + ".part"
+                with open(tmp, "wb") as f:
+                    f.write(jpeg)
+                os.replace(tmp, path)
+
+    resp = send_file(path, mimetype="image/jpeg")
+    resp.headers["Cache-Control"] = "max-age=31536000, immutable"
+    return resp
 _playback_locks = {}
 _playback_locks_guard = threading.Lock()
 

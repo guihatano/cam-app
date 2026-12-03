@@ -151,3 +151,87 @@ def test_pack_payload_is_json():
     # Sanidade do helper usado acima: payload JSON terminado em \n\0
     packet = xmeye._pack(1, 0, 1000, {"a": 1})
     assert json.loads(packet[20:].rstrip(b"\x00\x0a")) == {"a": 1}
+
+
+# ── Busca paginada por tipo e download de foto ───────────────────────────────
+
+import struct  # noqa: E402
+from datetime import date, timedelta  # noqa: E402
+
+
+def _pic(ts):
+    s = ts.strftime("%Y-%m-%d %H:%M:%S")
+    name = ts.strftime("/idea1/%Y-%m-%d/001/%H.%M.%S-%H.%M.%S[M][@1][0].jpg")
+    return {"BeginTime": s, "EndTime": s, "FileName": name}
+
+
+def test_search_files_paginates_pictures_with_same_begin_and_end(monkeypatch):
+    # 150 fotos a cada 5 s; a câmera devolve no máximo 64 por consulta, a partir do cursor
+    base = datetime(2026, 12, 2, 5, 0, 0)
+    pics = [_pic(base + timedelta(seconds=5 * i)) for i in range(150)]
+    queries = []
+
+    def fake_query(self, begin, end, channel, filetype):
+        queries.append((begin, filetype))
+        return [p for p in pics if p["BeginTime"] >= begin][:64]
+
+    monkeypatch.setattr(XMEyeClient, "_query_files", fake_query)
+
+    found = XMEyeClient("x").search_files(date(2026, 12, 2), "jpg")
+
+    assert [p["FileName"] for p in found] == [p["FileName"] for p in pics]
+    assert all(t == "jpg" for _, t in queries)
+    assert len(queries) <= 5
+
+
+def test_search_recordings_still_uses_h264(monkeypatch):
+    seen = []
+    monkeypatch.setattr(XMEyeClient, "_query_files",
+                        lambda self, b, e, c, t: seen.append(t) or [])
+
+    XMEyeClient("x").search_recordings(date(2026, 12, 2))
+
+    assert seen == ["h264"]
+
+
+JPEG = b"\xff\xd8\xff\xe0" + b"\x00\x10JFIF" + bytes(range(256)) * 4 + b"\xff\xd9"
+
+
+def _xm_picture(jpeg):
+    # Header 0xFE de 16 bytes como o da câmera: tamanho do JPEG em u32 LE @ +12
+    return b"\x00\x00\x01\xfe" + bytes([0x02, 0x40, 0, 0]) + struct.pack("<II", pack_xm_ts(T0), len(jpeg)) + jpeg
+
+
+def _camera_with(peer, packets, then_ctrl=False):
+    peer.sendall(xmeye._pack(1, 0, xmeye.MSG_PLAY_CLAIM + 1, {"Name": "OPPlayBack", "Ret": 100}))
+    for p in packets:
+        peer.sendall(xmeye._pack(1, 0, xmeye.MSG_PLAY_DATA, p))
+    if then_ctrl:
+        peer.sendall(xmeye._pack(1, 0, xmeye.MSG_PLAY_CTRL, {"Name": "OPPlayBack", "Ret": 100}))
+
+
+def test_download_picture_stops_at_end_of_jpeg_without_idle_wait():
+    client = XMEyeClient("camera-falsa")
+    ours, peer = socket.socketpair()
+    client._sock = ours
+    raw = _xm_picture(JPEG)
+    _camera_with(peer, [raw[:300], raw[300:]])  # JPEG cortado entre pacotes; câmera não fecha
+
+    t0 = time.monotonic()
+    data = client.download_picture("/idea1/x.jpg", "2026-12-02 14:30:00", "2026-12-02 14:30:00",
+                                   idle_timeout=3)
+
+    assert data == JPEG
+    assert time.monotonic() - t0 < 1
+    peer.close()
+
+
+def test_download_picture_without_jpeg_returns_none():
+    client = XMEyeClient("camera-falsa")
+    ours, peer = socket.socketpair()
+    client._sock = ours
+    _camera_with(peer, [b"\x00\x00\x01\xf9\x0e\x00\x04\x00info"], then_ctrl=True)
+
+    assert client.download_picture("/idea1/x.jpg", "2026-12-02 14:30:00",
+                                   "2026-12-02 14:30:00", idle_timeout=3) is None
+    peer.close()
