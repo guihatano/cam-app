@@ -1,7 +1,9 @@
+import collections
 import cv2
 import hashlib
 import hmac
 import os
+import re
 import secrets
 import subprocess
 import tempfile
@@ -332,30 +334,344 @@ def ptz_stop():
     return "", 204
 
 
-@app.route("/api/recordings")
-def api_recordings():
-    date_str = request.args.get("date", date.today().isoformat())
-    try:
-        query_date = datetime.strptime(date_str, "%Y-%m-%d")
-    except ValueError:
-        return jsonify({"error": "Invalid date format"}), 400
+_TYPE_RE = re.compile(r"\d{2}\.\d{2}\.\d{2}-\d{2}\.\d{2}\.\d{2}\[([A-Z])\]")
 
-    try:
-        with XMEyeClient(CAMERA_HOST) as client:
-            if not client.login(CAMERA_USER, CAMERA_PASS):
-                return jsonify({"error": "Camera login failed"}), 401
-            files = client.search_recordings(query_date)
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
 
+def record_type(filename):
+    """Tipo da gravação a partir do FileName: R (regular), M (movimento), A (alarme), H (manual).
+
+    Ex.: /idea0/2026-12-03/001/14.35.00-14.40.00[R][@3dc1][0].h264 -> "R"
+    """
+    m = _TYPE_RE.search(filename or "")
+    return m.group(1) if m else ""
+
+
+TS_FMT = "%Y-%m-%d %H:%M:%S"
+# Listagem do dia em cache: o OPFileQuery paginado leva ~2 s, e cada toque na régua
+# precisaria dela. Entradas valem até DAY_CACHE_TTL ou até pedirem um horário além
+# do último arquivo listado (gravação nova em "hoje").
+DAY_CACHE_TTL = 600
+_day_cache = {}  # "YYYY-MM-DD" -> (time.monotonic() da busca, recordings)
+_day_cache_lock = threading.Lock()
+
+
+class CameraLoginError(Exception):
+    pass
+
+
+def _fetch_day(day):
+    with XMEyeClient(CAMERA_HOST) as client:
+        if not client.login(CAMERA_USER, CAMERA_PASS):
+            raise CameraLoginError("Camera login failed")
+        files = client.search_recordings(day)
     recordings = []
     for f in files:
         start = f.get("StartTime") or f.get("BeginTime") or f.get("STIME", "")
         end   = f.get("EndTime")   or f.get("ETIME", "")
         name  = f.get("FileName", "")
-        recordings.append({"start": start, "end": end, "filename": name})
+        recordings.append({"start": start, "end": end, "filename": name,
+                           "type": record_type(name)})
+    return recordings
+
+
+def _day_recordings(day, need=None):
+    """Gravações do dia (lista de dicts start/end/filename/type), com cache em memória.
+
+    ``need`` (datetime): horário que o chamador vai procurar; o cache serve se
+    ele estiver antes do fim do último arquivo listado. Sem ``need``, hoje sempre
+    reconsulta (a régua quer ver as gravações novas) e dias passados usam o cache.
+    """
+    key = day.isoformat()
+    with _day_cache_lock:
+        entry = _day_cache.get(key)
+    if entry:
+        fetched, recordings = entry
+        if time.monotonic() - fetched < DAY_CACHE_TTL:
+            if need is None and day != date.today():
+                return recordings
+            if need is not None and recordings and need < _parse_ts(recordings[-1]["end"]):
+                return recordings
+    recordings = _fetch_day(day)
+    with _day_cache_lock:
+        _day_cache[key] = (time.monotonic(), recordings)
+    return recordings
+
+
+def _parse_ts(s):
+    return datetime.strptime(s, TS_FMT)
+
+
+def resolve_start(recordings, when):
+    """Arquivo onde começar a tocar ``when``: (rec, horário efetivo) ou None.
+
+    Dentro de um arquivo, começa nele em ``when``; num buraco (ou antes da
+    primeira gravação), no início do próximo; depois da última, None.
+    A lista vem ordenada por início (search_recordings ordena).
+    """
+    for rec in recordings:
+        try:
+            start, end = _parse_ts(rec["start"]), _parse_ts(rec["end"])
+        except ValueError:
+            continue
+        if when < start:
+            return rec, start
+        if when < end:
+            return rec, when
+    return None
+
+
+@app.route("/api/recordings")
+def api_recordings():
+    date_str = request.args.get("date", date.today().isoformat())
+    try:
+        day = datetime.strptime(date_str, "%Y-%m-%d").date()
+    except ValueError:
+        return jsonify({"error": "Invalid date format"}), 400
+
+    try:
+        recordings = _day_recordings(day)
+    except CameraLoginError as e:
+        return jsonify({"error": str(e)}), 401
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
 
     return jsonify({"date": date_str, "recordings": recordings})
+
+
+# ── Streaming da timeline ─────────────────────────────────────────────────────
+# Câmera (DVRIP) → StreamDemux → fila em memória → ffmpeg (remux -c copy) → HTTP.
+# Detalhes medidos no spike C-0002 (.harn/devy/changes/C-0002-timeline-gravacoes/spike.md).
+
+# fps real das gravações. O header XM diz 12, mas a câmera grava 12,5: com 12,
+# cada arquivo de 5 min viraria 312,5 s de vídeo e o cursor da régua atrasaria.
+RECORD_FPS = 12.5
+# Começa até 5 s antes do horário pedido, no I-frame (GOP da câmera ~3 s)
+SEEK_MARGIN = timedelta(seconds=5)
+STREAM_FIRST_FRAME_TIMEOUT = 10
+# A fila guarda o que a câmera mandou e o navegador ainda não consumiu. Um arquivo
+# de 5 min tem ~51 MB; o limite só protege contra algo muito fora do esperado.
+STREAM_QUEUE_MAX = 96 * 1024 * 1024
+
+_active_stream = None
+_active_stream_lock = threading.Lock()
+
+
+def _remux_cmd():
+    # probesize/analyzeduration curtos: o 1º I-frame já traz VPS/SPS/PPS, não precisa
+    # analisar 5 MB antes de começar. Fragmentos de 1 s (além de um por GOP) entregam
+    # o 1º pedaço tocável mais cedo. Medido: 1º fragmento em 0,3 s em vez de 0,8 s.
+    return [
+        "ffmpeg", "-loglevel", "error",
+        "-probesize", "262144", "-analyzeduration", "0",
+        "-f", "hevc", "-r", str(RECORD_FPS), "-i", "pipe:0",
+        "-c", "copy", "-tag:v", "hvc1",
+        "-movflags", "frag_keyframe+empty_moov+default_base_moof",
+        "-frag_duration", "1000000",
+        "-f", "mp4", "pipe:1",
+    ]
+
+
+class _StreamStopped(Exception):
+    pass
+
+
+class RecordingStream:
+    """Transmite um arquivo da câmera a partir de um horário, como MP4 fragmentado HEVC.
+
+    A câmera é lida sempre na velocidade máxima (no spike, pausar a leitura do
+    socket por 15 s travou o playback), e o que o navegador ainda não consumiu fica
+    numa fila em memória. O backpressure do navegador só atrasa o ffmpeg.
+    """
+
+    def __init__(self, rec, start):
+        self.rec = rec
+        self.start = start
+        self.first_ts = None
+        self.error = None
+        self.ready = threading.Event()  # 1º I-frame entregue ao ffmpeg, ou a leitura acabou
+        self._client = XMEyeClient(CAMERA_HOST)
+        self._proc = None
+        self._queue = collections.deque()
+        self._queued = 0
+        self._cond = threading.Condition()
+        self._reading_done = False
+        self._stopped = False
+        self._reader = threading.Thread(target=self._read_camera, daemon=True)
+        self._writer = threading.Thread(target=self._write_ffmpeg, daemon=True)
+
+    def begin(self):
+        self._reader.start()
+
+    def _on_iframe(self, ts):
+        if self.first_ts is not None:
+            return
+        with self._cond:
+            if self._stopped:
+                raise _StreamStopped()
+            self._proc = subprocess.Popen(
+                _remux_cmd(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+            self.first_ts = ts
+        self._writer.start()
+        self.ready.set()
+
+    def _push(self, data):
+        with self._cond:
+            if self._stopped:
+                raise _StreamStopped()
+            self._queue.append(data)
+            self._queued += len(data)
+            if self._queued > STREAM_QUEUE_MAX:
+                raise RuntimeError("fila do stream passou do limite")
+            self._cond.notify_all()
+
+    def _read_camera(self):
+        cut = self.start - SEEK_MARGIN
+        cam_start = max(_parse_ts(self.rec["start"]), cut)
+        demux = StreamDemux(on_iframe=self._on_iframe, start_after=cut)
+
+        def on_data(chunk):
+            data = demux.feed(chunk)
+            if data and self.first_ts is not None:
+                self._push(data)
+
+        try:
+            self._client.connect()
+            if self._stopped:
+                raise _StreamStopped()
+            if not self._client.login(CAMERA_USER, CAMERA_PASS):
+                raise CameraLoginError("Camera login failed")
+            if self._stopped:
+                raise _StreamStopped()
+            self._client.download_recording(
+                self.rec["filename"], cam_start.strftime(TS_FMT), self.rec["end"], on_data)
+        except _StreamStopped:
+            pass
+        except Exception as e:
+            if not self._stopped:
+                self.error = e
+                print(f"[stream] erro lendo a câmera: {e}")
+        finally:
+            self._client.disconnect()
+            with self._cond:
+                self._reading_done = True
+                self._cond.notify_all()
+            self.ready.set()
+
+    def _write_ffmpeg(self):
+        stdin = self._proc.stdin
+        try:
+            while True:
+                with self._cond:
+                    while not self._queue and not self._reading_done and not self._stopped:
+                        self._cond.wait()
+                    if self._stopped or not self._queue:
+                        break  # parado, ou câmera terminou e a fila esvaziou
+                    data = self._queue.popleft()
+                    self._queued -= len(data)
+                stdin.write(data)  # bloqueia se o navegador estiver lendo devagar
+                stdin.flush()  # sem isso, até 8 KB ficam presos no buffer do Popen
+        except (OSError, ValueError):
+            pass  # ffmpeg morto (stop) ou stdin fechado
+        finally:
+            try:
+                stdin.close()
+            except (OSError, ValueError):
+                pass
+
+    def iter_body(self):
+        stdout = self._proc.stdout
+        try:
+            while True:
+                chunk = stdout.read1(64 * 1024)
+                if not chunk:
+                    break
+                yield chunk
+        except (OSError, ValueError):
+            pass
+        finally:
+            self.stop()
+
+    def stop(self):
+        """Encerra tudo: conexão com a câmera, ffmpeg e threads. Idempotente."""
+        global _active_stream
+        with self._cond:
+            if self._stopped:
+                return
+            self._stopped = True
+            self._cond.notify_all()
+            proc = self._proc
+        self._client.disconnect()
+        if proc:
+            proc.kill()
+            proc.wait()
+            for f in (proc.stdin, proc.stdout):
+                try:
+                    f.close()
+                except (OSError, ValueError):
+                    pass
+        current = threading.current_thread()
+        for t in (self._reader, self._writer):
+            if t.is_alive() and t is not current:
+                t.join(2)
+        with _active_stream_lock:
+            if _active_stream is self:
+                _active_stream = None
+
+
+def _activate_stream(stream):
+    """Um stream de gravação por vez: o novo encerra o anterior."""
+    global _active_stream
+    with _active_stream_lock:
+        old, _active_stream = _active_stream, stream
+    if old:
+        old.stop()
+
+
+@app.route("/api/stream")
+def api_stream():
+    try:
+        start = _parse_ts(request.args.get("start", ""))
+    except ValueError:
+        return "start inválido", 400
+
+    try:
+        recordings = _day_recordings(start.date(), need=start)
+    except CameraLoginError:
+        return "Falha no login da câmera", 502
+    except Exception as e:
+        return f"Erro ao listar gravações: {e}", 502
+
+    found = resolve_start(recordings, start)
+    if not found:
+        return "Sem gravações depois deste horário", 404
+    rec, effective = found
+
+    stream = RecordingStream(rec, effective)
+    _activate_stream(stream)
+    stream.begin()
+    got = stream.ready.wait(STREAM_FIRST_FRAME_TIMEOUT)
+    if stream.first_ts is None:
+        error = stream.error
+        stream.stop()
+        if not got:
+            return "Câmera não respondeu", 504
+        if isinstance(error, CameraLoginError):
+            return "Falha no login da câmera", 502
+        if error:
+            return f"Erro no playback: {error}", 502
+        return "A câmera não enviou vídeo para este horário", 502
+
+    print(f"[stream] {rec['filename'].rsplit('/', 1)[-1]} a partir de {stream.first_ts}")
+    resp = Response(stream.iter_body(), mimetype="video/mp4", headers={
+        "X-Stream-Start": stream.first_ts.strftime(TS_FMT),
+        "X-Stream-End": rec["end"],
+        "Cache-Control": "no-store",
+    })
+    # Garante o encerramento mesmo se o corpo nunca começar a ser lido
+    resp.call_on_close(stream.stop)
+    return resp
 
 
 RECORDINGS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "recordings")

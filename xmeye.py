@@ -2,6 +2,7 @@ import hashlib
 import json
 import socket
 import struct
+from datetime import datetime
 
 HEADER_FMT = "<BBBBIIBBHI"
 HEADER_SIZE = struct.calcsize(HEADER_FMT)  # 20 bytes
@@ -63,12 +64,20 @@ class XMEyeClient:
         self._sock.connect((self.host, self.port))
 
     def disconnect(self):
-        if self._sock:
-            try:
-                self._sock.close()
-            except Exception:
-                pass
-            self._sock = None
+        """Fecha a conexão. Pode ser chamado de outra thread: o shutdown desbloqueia
+        um recv em andamento (ex.: download_recording), que sai com ConnectionError/OSError.
+        """
+        sock = self._sock
+        if not sock:
+            return
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            sock.close()
+        except OSError:
+            pass
 
     def _send(self, msg_id, payload):
         self._sock.sendall(_pack(self.session_id, self._seq, msg_id, payload))
@@ -190,10 +199,28 @@ class XMEyeClient:
                     if got_data:
                         break  # ack de fim de stream
         finally:
-            self._sock.settimeout(self.timeout)
+            try:
+                self._sock.settimeout(self.timeout)
+            except OSError:
+                pass  # socket já fechado por disconnect() de outra thread
 
 
 _XM_TYPES_VIDEO = {0xFC: (16, 12), 0xFD: (8, 4)}  # tipo -> (header_len, offset do len u32)
+
+
+def parse_iframe_ts(buf, offset=0):
+    """Data/hora gravada no header do I-frame XM (0xFC) que começa em ``offset``.
+
+    Bytes 8–11 (u32 LE), resolução de 1 s. Os demais campos do header não servem:
+    o byte 5 traz o fps nominal (12), mas a câmera grava a 12,5 fps reais, e os
+    bytes 6–7 não são as dimensões. Devolve None se a data for inválida.
+    """
+    v = struct.unpack_from("<I", buf, offset + 8)[0]
+    try:
+        return datetime((v >> 26) + 2000, (v >> 22) & 0xF, (v >> 17) & 0x1F,
+                        (v >> 12) & 0x1F, (v >> 6) & 0x3F, v & 0x3F)
+    except ValueError:
+        return None
 
 
 class StreamDemux:
@@ -205,10 +232,18 @@ class StreamDemux:
 
     Frames de vídeo: 0xFC (I, header 16B, len u32 @ +12), 0xFD (P, header 8B, len u32 @ +4).
     Áudio (0xFA) e info (0xF8/0xF9/0xFE) usam header 8B com len u16 @ +6 e são descartados.
+
+    ``start_after`` (datetime): descarta tudo até o primeiro I-frame com horário
+    >= start_after, então a saída sempre começa num I-frame. ``on_iframe(ts)`` é
+    chamado para cada I-frame emitido, antes dos bytes dele. Sem argumentos, emite
+    todo o vídeo (comportamento usado pelo /playback).
     """
 
-    def __init__(self):
+    def __init__(self, on_iframe=None, start_after=None):
         self._buf = bytearray()
+        self._on_iframe = on_iframe
+        self._start_after = start_after
+        self._started = start_after is None
 
     def feed(self, chunk):
         buf = self._buf
@@ -221,10 +256,19 @@ class StreamDemux:
                 t = buf[i + 3]
                 if t in _XM_TYPES_VIDEO:
                     hlen, off = _XM_TYPES_VIDEO[t]
+                    if i + hlen > n:
+                        break  # header ainda incompleto
                     dlen = struct.unpack_from("<I", buf, i + off)[0]
                     if i + hlen + dlen > n:
                         break  # payload ainda incompleto; espera mais dados
-                    out += buf[i + hlen:i + hlen + dlen]
+                    if t == 0xFC:
+                        ts = parse_iframe_ts(buf, i)
+                        if not self._started and ts is not None and ts >= self._start_after:
+                            self._started = True
+                        if self._started and self._on_iframe:
+                            self._on_iframe(ts)
+                    if self._started:
+                        out += buf[i + hlen:i + hlen + dlen]
                     i += hlen + dlen
                 else:  # áudio / info
                     dlen = struct.unpack_from("<H", buf, i + 6)[0]

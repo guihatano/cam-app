@@ -21,3 +21,12 @@ def app():
 @pytest.fixture
 def client(app):
     return app.test_client()
+
+
+@pytest.fixture
+def auth_client(app):
+    """Client já logado como admin."""
+    c = app.test_client()
+    resp = c.post("/login", data={"user": "admin", "password": "test-pass"})
+    assert resp.status_code == 302
+    return c

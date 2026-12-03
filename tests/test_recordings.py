@@ -1,0 +1,311 @@
+import pytest
+
+import app as app_module
+from app import record_type
+
+FILES = [
+    {"BeginTime": "2026-12-03 14:30:00", "EndTime": "2026-12-03 14:35:00",
+     "FileName": "/idea0/2026-12-03/001/14.30.00-14.35.00[R][@3dc1][0].h264"},
+    {"BeginTime": "2026-12-03 14:35:00", "EndTime": "2026-12-03 14:40:00",
+     "FileName": "/idea0/2026-12-03/001/14.35.00-14.40.00[M][@3dc2][0].h264"},
+    {"BeginTime": "2026-12-03 14:40:00", "EndTime": "2026-12-03 14:45:00",
+     "FileName": "/idea0/2026-12-03/001/14.40.00-14.45.00[A][@3dc3][0].h264"},
+]
+
+
+class FakeXMEye:
+    """Substitui o XMEyeClient: sem rede, devolve FILES na busca."""
+
+    files = FILES
+
+    def __init__(self, host, *args, **kwargs):
+        self.host = host
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+    def login(self, user, password):
+        return True
+
+    def search_recordings(self, day, *args, **kwargs):
+        return list(self.files)
+
+
+@pytest.mark.parametrize("filename, expected", [
+    ("/idea0/2026-12-03/001/14.35.00-14.40.00[R][@3dc1][0].h264", "R"),
+    ("/idea0/2026-12-03/001/14.35.00-14.40.00[M][@3dc1][0].h264", "M"),
+    ("/idea0/2026-12-03/001/14.35.00-14.40.00[A][@3dc1][0].h264", "A"),
+    ("/idea0/2026-12-03/001/14.35.00-14.40.00[H][@3dc1][0].h264", "H"),
+    ("/idea0/2026-12-03/001/sem-marcacao.h264", ""),
+    ("", ""),
+    (None, ""),
+])
+def test_record_type(filename, expected):
+    assert record_type(filename) == expected
+
+
+def test_api_recordings_includes_type(auth_client, monkeypatch):
+    monkeypatch.setattr(app_module, "XMEyeClient", FakeXMEye)
+
+    resp = auth_client.get("/api/recordings?date=2026-12-03")
+
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert data["date"] == "2026-12-03"
+    assert [r["type"] for r in data["recordings"]] == ["R", "M", "A"]
+    first = data["recordings"][0]
+    assert first["start"] == "2026-12-03 14:30:00"
+    assert first["end"] == "2026-12-03 14:35:00"
+    assert first["filename"] == FILES[0]["FileName"]
+
+
+def test_api_recordings_invalid_date(auth_client, monkeypatch):
+    monkeypatch.setattr(app_module, "XMEyeClient", FakeXMEye)
+
+    resp = auth_client.get("/api/recordings?date=xx")
+
+    assert resp.status_code == 400
+
+
+# ── /api/stream ──────────────────────────────────────────────────────────────
+
+import subprocess  # noqa: E402
+import threading  # noqa: E402
+from datetime import date, datetime, timedelta  # noqa: E402
+
+from app import resolve_start  # noqa: E402
+from xmfake import xm_gops, xm_pframe, nal  # noqa: E402
+
+FMT = "%Y-%m-%d %H:%M:%S"
+
+STREAM_FILES = [
+    {"BeginTime": "2024-05-10 14:30:00", "EndTime": "2024-05-10 14:35:00",
+     "FileName": "/idea0/2024-05-10/001/14.30.00-14.35.00[R][@1][0].h264"},
+    {"BeginTime": "2024-05-10 14:35:00", "EndTime": "2024-05-10 14:40:00",
+     "FileName": "/idea0/2024-05-10/001/14.35.00-14.40.00[R][@2][0].h264"},
+    # buraco de 10 min
+    {"BeginTime": "2024-05-10 14:50:00", "EndTime": "2024-05-10 14:52:00",
+     "FileName": "/idea0/2024-05-10/001/14.50.00-14.52.00[M][@3][0].h264"},
+]
+
+
+def recs(files=STREAM_FILES):
+    return [{"start": f["BeginTime"], "end": f["EndTime"], "filename": f["FileName"],
+             "type": record_type(f["FileName"])} for f in files]
+
+
+@pytest.fixture(autouse=True)
+def clean_stream_state():
+    app_module._day_cache.clear()
+    yield
+    app_module._day_cache.clear()
+    active = app_module._active_stream
+    if active:
+        active.stop()
+
+
+class StreamingFake(FakeXMEye):
+    """Câmera falsa: busca devolve STREAM_FILES; download emite GOPs de 3 s.
+
+    Como a câmera real, começa um pouco antes do pedido (P-frames órfãos) e manda
+    I-frames alinhados ao início do arquivo. Com ``block``, depois dos GOPs fica
+    "transmitindo" até alguém chamar disconnect().
+    """
+
+    files = STREAM_FILES
+    gops = 6
+    block = False
+    instances = []
+    searches = 0
+
+    def __init__(self, host, *args, **kwargs):
+        super().__init__(host)
+        self.disconnected = threading.Event()
+        self.download_args = None
+        StreamingFake.instances.append(self)
+
+    def connect(self):
+        pass
+
+    def disconnect(self):
+        self.disconnected.set()
+
+    def search_recordings(self, day, *args, **kwargs):
+        StreamingFake.searches += 1
+        return list(self.files)
+
+    def download_recording(self, filename, start, end, on_data, idle_timeout=4):
+        self.download_args = (filename, start, end)
+        f = next(f for f in self.files if f["FileName"] == filename)
+        file_start = datetime.strptime(f["BeginTime"], FMT)
+        cam_start = datetime.strptime(start, FMT)
+        offset = (cam_start - file_start).total_seconds()
+        first = file_start + timedelta(seconds=3 * -(-offset // 3))  # 1º I-frame >= cam_start
+        raw, _ = xm_gops(first, self.gops, step=3)
+        on_data(xm_pframe(nal("P-orfao")) + raw)
+        if self.block:
+            if not self.disconnected.wait(10):
+                raise TimeoutError("fake: ninguém desconectou")
+            raise ConnectionError("fake: desconectado")
+
+
+@pytest.fixture
+def fake_camera(monkeypatch):
+    StreamingFake.instances = []
+    StreamingFake.searches = 0
+    StreamingFake.block = False
+    monkeypatch.setattr(app_module, "XMEyeClient", StreamingFake)
+    monkeypatch.setattr(app_module, "_remux_cmd", lambda: ["cat"])
+    return StreamingFake
+
+
+@pytest.fixture
+def popen_spy(monkeypatch):
+    procs = []
+    real = subprocess.Popen
+
+    def spy(*args, **kwargs):
+        p = real(*args, **kwargs)
+        procs.append(p)
+        return p
+
+    monkeypatch.setattr(app_module.subprocess, "Popen", spy)
+    return procs
+
+
+def dt(hms):
+    return datetime.strptime("2024-05-10 " + hms, FMT)
+
+
+@pytest.mark.parametrize("hms, expected_file, expected_start", [
+    ("14:32:10", 0, "14:32:10"),   # dentro do arquivo
+    ("14:30:00", 0, "14:30:00"),   # borda exata do início
+    ("14:35:00", 1, "14:35:00"),   # fim de um = início do próximo
+    ("14:45:00", 2, "14:50:00"),   # buraco: vai para o próximo arquivo
+    ("10:00:00", 0, "14:30:00"),   # antes da primeira gravação
+])
+def test_resolve_start(hms, expected_file, expected_start):
+    rec, start = resolve_start(recs(), dt(hms))
+
+    assert rec["filename"] == STREAM_FILES[expected_file]["FileName"]
+    assert start == dt(expected_start)
+
+
+def test_resolve_start_after_last_recording():
+    assert resolve_start(recs(), dt("14:52:00")) is None
+    assert resolve_start([], dt("14:00:00")) is None
+
+
+def test_day_cache_reused_when_start_is_covered(fake_camera):
+    day = date(2024, 5, 10)
+
+    app_module._day_recordings(day, need=dt("14:31:00"))
+    app_module._day_recordings(day, need=dt("14:51:00"))
+    app_module._day_recordings(day)  # dia passado sem "need": cache
+
+    assert fake_camera.searches == 1
+
+
+def test_day_cache_refetches_when_start_is_past_last_end(fake_camera):
+    day = date(2024, 5, 10)
+
+    app_module._day_recordings(day, need=dt("14:31:00"))
+    app_module._day_recordings(day, need=dt("14:52:30"))
+
+    assert fake_camera.searches == 2
+
+
+def test_day_cache_always_refetches_today_without_need(fake_camera):
+    app_module._day_recordings(date.today())
+    app_module._day_recordings(date.today())
+
+    assert fake_camera.searches == 2
+
+
+def test_stream_requires_login(client, fake_camera):
+    resp = client.get("/api/stream?start=2024-05-10 14:37:00")
+
+    assert resp.status_code == 401
+
+
+@pytest.mark.parametrize("start", ["", "xx", "2024-05-10", "2024-05-10T14:37:00"])
+def test_stream_invalid_start(auth_client, fake_camera, start):
+    resp = auth_client.get("/api/stream", query_string={"start": start})
+
+    assert resp.status_code == 400
+
+
+def test_stream_after_last_recording_is_404(auth_client, fake_camera):
+    resp = auth_client.get("/api/stream", query_string={"start": "2024-05-10 15:00:00"})
+
+    assert resp.status_code == 404
+    assert "Sem gravações" in resp.get_data(as_text=True)
+
+
+def test_stream_returns_remuxed_body_from_iframe_before_start(auth_client, fake_camera, popen_spy):
+    resp = auth_client.get("/api/stream", query_string={"start": "2024-05-10 14:37:00"})
+
+    assert resp.status_code == 200
+    assert resp.mimetype == "video/mp4"
+    assert resp.headers["Cache-Control"] == "no-store"
+    # Câmera pedida em 14:36:55 (start - 5 s); 1º I-frame >= isso é 14:36:57
+    assert resp.headers["X-Stream-Start"] == "2024-05-10 14:36:57"
+    assert resp.headers["X-Stream-End"] == "2024-05-10 14:40:00"
+    cam = fake_camera.instances[-1]
+    assert cam.download_args == (STREAM_FILES[1]["FileName"], "2024-05-10 14:36:55",
+                                 "2024-05-10 14:40:00")
+    _, gops = xm_gops(dt("14:36:57"), 6, step=3)
+    assert resp.get_data() == b"".join(v for _, v in gops)  # sem o P-frame órfão
+    assert popen_spy[0].wait(2) is not None
+    assert cam.disconnected.is_set()
+
+
+def test_stream_camera_start_not_before_file_start(auth_client, fake_camera):
+    resp = auth_client.get("/api/stream", query_string={"start": "2024-05-10 14:30:02"})
+
+    assert resp.status_code == 200
+    assert fake_camera.instances[-1].download_args[1] == "2024-05-10 14:30:00"
+    assert resp.headers["X-Stream-Start"] == "2024-05-10 14:30:00"
+
+
+def test_stream_in_gap_starts_next_file(auth_client, fake_camera):
+    resp = auth_client.get("/api/stream", query_string={"start": "2024-05-10 14:45:00"})
+
+    assert resp.status_code == 200
+    assert resp.headers["X-Stream-Start"] == "2024-05-10 14:50:00"
+    assert resp.headers["X-Stream-End"] == "2024-05-10 14:52:00"
+
+
+def test_closing_response_stops_camera_and_ffmpeg(auth_client, fake_camera, popen_spy):
+    fake_camera.block = True
+
+    resp = auth_client.get("/api/stream", query_string={"start": "2024-05-10 14:37:00"},
+                           buffered=False)
+    first = next(iter(resp.response))
+    resp.close()
+
+    assert first.startswith(nal("I"))
+    assert fake_camera.instances[-1].disconnected.is_set()
+    assert popen_spy[0].poll() is not None
+    assert app_module._active_stream is None
+
+
+def test_new_stream_stops_previous_one(auth_client, fake_camera, popen_spy):
+    fake_camera.block = True
+
+    first = auth_client.get("/api/stream", query_string={"start": "2024-05-10 14:37:00"},
+                            buffered=False)
+    next(iter(first.response))
+    second = auth_client.get("/api/stream", query_string={"start": "2024-05-10 14:31:00"},
+                             buffered=False)
+    next(iter(second.response))
+
+    assert fake_camera.instances[-2].disconnected.is_set()
+    assert popen_spy[0].poll() is not None
+    assert popen_spy[1].poll() is None
+    second.close()
+    first.close()
+    assert popen_spy[1].poll() is not None
