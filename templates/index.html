@@ -70,8 +70,7 @@
       box-shadow: 0 4px 32px rgba(0,0,0,0.6);
     }
     .video-wrapper[data-layout="side"] { grid-template-columns: 1fr 1fr; }
-    .video-wrapper.expanded { grid-template-columns: 1fr; }
-    .video-wrapper.expanded .cam:not(.focus) { display: none; }
+    .cam.hidden-lens { display: none; }
 
     .cam {
       position: relative;
@@ -80,7 +79,51 @@
       background: #111;
       cursor: zoom-in;
     }
-    .video-wrapper.expanded .cam { cursor: zoom-out; }
+
+    /* Player único: fica no topo ao rolar (ao vivo ou gravação, nas duas abas) */
+    #player {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      width: calc(100% + 32px);
+      margin: 0 -16px;
+      padding: 8px 16px;
+      background: #0d0d0d;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+    }
+    #player:fullscreen { justify-content: center; padding: 0; margin: 0; background: #000; }
+    #player:fullscreen .video-wrapper { border-radius: 0; box-shadow: none; }
+    #player:fullscreen .action-bar { display: none; }
+    #player:fullscreen .cam { cursor: zoom-out; }
+
+    /* Trocar de lente (só no modo uma lente por vez) */
+    .lens-toggle {
+      position: absolute;
+      right: 10px;
+      bottom: 10px;
+      z-index: 7;
+      width: 40px;
+      height: 40px;
+      padding: 0;
+      border-radius: 50%;
+      font-size: 1.1rem;
+      background: rgba(0, 0, 0, 0.5);
+      border-color: #444;
+    }
+    .lens-toggle[hidden] { display: none; }
+
+    .action-bar {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      justify-content: center;
+      flex-wrap: wrap;
+    }
+    .action-bar button { min-width: 44px; min-height: 40px; }
+    .action-bar[hidden] { display: none; }  /* o display:flex acima venceria o hidden */
 
     .feed {
       position: absolute;
@@ -92,6 +135,17 @@
     /* transform-origin no centro da metade visível, para o zoom digital */
     .cam[data-cam="top"] .feed { top: 0; transform-origin: 50% 25%; }
     .cam[data-cam="bottom"] .feed { top: -100%; transform-origin: 50% 75%; }
+
+    /* Gravação: cada lente desenhada num canvas (metade do quadro HEVC empilhado) */
+    .rec-feed { position: absolute; inset: 0; width: 100%; height: 100%; display: none; }
+    .video-wrapper[data-mode="rec"] .feed,
+    .video-wrapper[data-mode="rec"] .ptz-wrap .ptz { display: none; }
+    .video-wrapper[data-mode="rec"] .rec-feed { display: block; }
+    /* O <video> MSE fica fora de vista; os canvas mostram o quadro */
+    #playback-feed {
+      position: absolute; left: 0; top: 0; width: 2px; height: 2px;
+      opacity: 0; pointer-events: none;
+    }
 
     .overlay {
       position: absolute;
@@ -168,7 +222,7 @@
     .ptz-center:active { background: rgba(28,28,28,0.85); color: #555; border-color: #3a3a3a; }
 
     .logout {
-      position: fixed; top: 12px; right: 14px;
+      position: absolute; top: 12px; right: 14px;
       font-size: 0.75rem; color: #777; text-decoration: none;
       border: 1px solid #2a2a2a; border-radius: 6px; padding: 5px 12px;
       background: #161616; transition: all 0.15s;
@@ -244,27 +298,7 @@
       font-size: 0.9rem;
     }
 
-    /* Playback */
-    .playback-wrapper {
-      width: 100%;
-      position: relative;
-      background: #111;
-      border-radius: 8px;
-      overflow: hidden;
-    }
-
-    #playback-feed { width: 100%; display: block; background: #000; }
-    .playback-wrapper:fullscreen { display: flex; align-items: center; border-radius: 0; }
-    .playback-wrapper:fullscreen #playback-feed { max-height: 100vh; object-fit: contain; }
-
-    .playback-info {
-      font-size: 0.8rem;
-      color: #555;
-      text-align: center;
-    }
-
     /* Controles próprios do player (o nativo confunde com o tempo = segundo do dia) */
-    .pb-bar { display: flex; gap: 10px; align-items: center; justify-content: center; flex-wrap: wrap; }
     .pb-clock {
       font-variant-numeric: tabular-nums;
       font-size: 1rem;
@@ -272,7 +306,7 @@
       min-width: 5.5em;
       text-align: center;
     }
-    .pb-bar button { min-width: 44px; min-height: 40px; }
+    .go-live { color: #f87171; border-color: #5b2a2a; }
 
     /* Telas baixas (tablet ou celular deitado): menos cabeçalho, mais vídeo.
        Status vai para a mesma linha dos botões. */
@@ -291,17 +325,13 @@
 
   <h1>Câmera IP</h1>
 
-  <div class="tabs">
-    <button class="tab active" onclick="switchTab('live')">Ao vivo</button>
-    <button class="tab" onclick="switchTab('recordings')">Gravações</button>
-  </div>
-
-  <!-- Live panel -->
-  <div class="panel active" id="panel-live">
-    <!-- Toque/clique numa câmera para ampliar; de novo para voltar às duas -->
-    <div class="video-wrapper" id="cams" data-layout="stacked">
+  <!-- Player único: ao vivo por padrão; a gravação toca no mesmo lugar.
+       Em tela estreita, uma lente por vez (⇅ troca); tocar abre em tela cheia. -->
+  <div id="player">
+    <div class="video-wrapper" id="cams" data-layout="single">
       <div class="cam" data-cam="top">
         <img class="feed" alt="Câmera de cima" />
+        <canvas class="rec-feed"></canvas>
         <div class="zoom-wrap">
           <div class="ptz-zoom">
             <button class="ptz-btn" data-zoom="in" title="Zoom digital +">+</button>
@@ -312,6 +342,7 @@
 
       <div class="cam" data-cam="bottom">
         <img class="feed" alt="Câmera de baixo (móvel)" />
+        <canvas class="rec-feed"></canvas>
         <!-- PTZ: a lente de baixo é a que se move. Segure para mover -->
         <div class="ptz-wrap">
           <div class="ptz" id="ptz-pad">
@@ -332,14 +363,35 @@
         </div>
       </div>
 
+      <button class="lens-toggle" id="lens-toggle" title="Trocar de lente">⇅</button>
+      <!-- Gravação (MSE): o vídeo chega em streaming de /api/stream -->
+      <video id="playback-feed" muted playsinline></video>
       <div class="overlay" id="overlay">Conectando...</div>
     </div>
 
+    <div class="action-bar" id="action-bar">
+      <div class="action-bar" id="live-actions">
+        <button onclick="snapshot()" title="Salvar foto">📷</button>
+        <button id="quality-btn" onclick="toggleQuality()" title="Alternar qualidade do ao vivo"></button>
+      </div>
+      <div class="action-bar" id="rec-actions" hidden>
+        <span class="pb-clock" id="pb-clock">--:--:--</span>
+        <button id="pb-play" onclick="togglePlay()" title="Reproduzir / pausar" disabled>▶</button>
+        <button class="go-live" id="go-live" onclick="setPlayerMode('live')" title="Voltar ao ao vivo">● Ao vivo</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="tabs">
+    <button class="tab active" onclick="switchTab('live')">Ao vivo</button>
+    <button class="tab" onclick="switchTab('recordings')">Gravações</button>
+  </div>
+
+  <!-- Live panel -->
+  <div class="panel active" id="panel-live">
     <div class="live-bar">
       <div class="controls">
-        <button onclick="snapshot()">Salvar foto</button>
         <button onclick="reloadStream()">Reconectar</button>
-        <button id="quality-btn" onclick="toggleQuality()" title="Alternar qualidade do ao vivo"></button>
       </div>
 
       <div class="status">
@@ -360,24 +412,11 @@
       <div class="rec-empty">Selecione uma data e clique em Buscar.</div>
     </div>
 
-    <!-- Playback inline (MSE: o vídeo chega em streaming de /api/stream) -->
-    <div id="playback-section" style="display:none; width:100%; flex-direction:column; gap:8px; align-items:center;">
-      <div class="playback-wrapper" id="playback-wrapper">
-        <video id="playback-feed" muted playsinline></video>
-        <div class="overlay" id="playback-overlay">Carregando...</div>
-      </div>
-      <div class="pb-bar">
-        <span class="pb-clock" id="pb-clock">--:--:--</span>
-        <button id="pb-play" onclick="togglePlay()" title="Reproduzir / pausar" disabled>▶</button>
-        <button id="pb-fullscreen" onclick="toggleFullscreen()" title="Tela cheia">⛶</button>
-        <button onclick="stopPlayback()">Fechar</button>
-      </div>
-      <div class="playback-info" id="playback-info"></div>
-    </div>
   </div>
 
   <script>
     // ── Tab switching ──────────────────────────────
+    let currentTab = 'live';
     function switchTab(name) {
       document.querySelectorAll('.tab').forEach((t, i) => {
         t.classList.toggle('active', ['live','recordings'][i] === name);
@@ -385,9 +424,13 @@
       document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
       document.getElementById('panel-' + name).classList.add('active');
       currentTab = name;
+      if (name === 'live') setPlayerMode('live');
       updateLive();
       layoutLive();
     }
+
+    // Modo do player: 'live' (MJPEG nas <img>) ou 'rec' (gravação MSE nos canvas)
+    let playerMode = 'live';
 
     // ── Live stream ───────────────────────────────
     // As duas <img> usam a mesma URL: o navegador reaproveita a mesma conexão
@@ -421,48 +464,79 @@
       feeds.forEach(f => { f.src = url; });
     }
 
-    // ── Layout: empilhado ou lado a lado, o que der a imagem maior ──
-    // Cada lente é 16:9. Empilhado = 16x18, lado a lado = 32x9, ampliada = 16x9.
-    // Encaixa na altura da janela para as duas câmeras aparecerem sem rolar.
+    // ── Layout do player: uma lente por vez ou lado a lado ──
+    // Cada lente é 16:9 (a câmera manda as duas empilhadas num frame só).
+    // Uma lente = 16x9, lado a lado = 32x9: lado a lado quando cada lente sai com
+    // pelo menos 60% do tamanho que teria sozinha (tela larga, celular deitado).
+    // A altura do player é limitada para sobrar espaço para a timeline embaixo.
     const cams = document.getElementById('cams');
-    const panelLive = document.getElementById('panel-live');
-    const liveBar = panelLive.querySelector('.live-bar');
-    let expandedCam = null;  // 'top' | 'bottom' | null
+    const player = document.getElementById('player');
+    const actionBar = document.getElementById('action-bar');
+    const lensToggle = document.getElementById('lens-toggle');
+    let selectedLens = 'top';  // 'top' | 'bottom'
+    try { if (localStorage.getItem('lens') === 'bottom') selectedLens = 'bottom'; } catch (e) {}
+
+    function isFullscreen() {
+      return (document.fullscreenElement || document.webkitFullscreenElement) === player;
+    }
 
     function layoutLive() {
-      if (currentTab !== 'live') return;
-      const W = panelLive.clientWidth;
-      const top = cams.getBoundingClientRect().top + window.scrollY;
-      const gap = parseFloat(getComputedStyle(panelLive).rowGap) || 0;
-      const padBottom = parseFloat(getComputedStyle(document.body).paddingBottom) || 0;
-      const below = liveBar.offsetHeight + gap + padBottom;
-      const H = Math.max(window.innerHeight - top - below, 180);
-      let cols, rows;
-      if (expandedCam) {
-        cols = 1; rows = 1;
+      const fs = isFullscreen();
+      let W, H;
+      if (fs) {
+        W = window.innerWidth;
+        H = window.innerHeight;
       } else {
-        const stacked = Math.min(W / 16, H / 18);
-        const side = Math.min(W / 32, H / 9);
-        [cols, rows] = side > stacked ? [2, 1] : [1, 2];
+        W = player.clientWidth - 32;  // padding lateral do #player
+        const share = currentTab === 'recordings' ? 0.45 : 0.7;
+        H = Math.max(window.innerHeight * share - actionBar.offsetHeight - 24, 140);
       }
-      const unit = Math.min(W / (16 * cols), H / (9 * rows));
-      cams.dataset.layout = cols === 2 ? 'side' : 'stacked';
-      cams.style.width = Math.floor(unit * 16 * cols) + 'px';
+      const single = Math.min(W / 16, H / 9);
+      const side = Math.min(W / 32, H / 9);
+      const layout = !fs && side >= single * 0.6 ? 'side' : 'single';
+      const unit = layout === 'side' ? side : single;
+      cams.dataset.layout = layout;
+      cams.style.width = Math.floor(unit * 16 * (layout === 'side' ? 2 : 1)) + 'px';
+      cams.querySelectorAll('.cam').forEach(c =>
+        c.classList.toggle('hidden-lens', layout === 'single' && c.dataset.cam !== selectedLens));
+      lensToggle.hidden = layout !== 'single';
+      if (playerMode === 'rec') drawRecFrame();
     }
     // No celular/tablet a barra do navegador muda a altura útil depois do load
     window.addEventListener('resize', layoutLive);
     window.addEventListener('orientationchange', layoutLive);
     if (window.visualViewport) window.visualViewport.addEventListener('resize', layoutLive);
+    document.addEventListener('fullscreenchange', layoutLive);
+    document.addEventListener('webkitfullscreenchange', layoutLive);
 
+    function selectLens(name) {
+      selectedLens = name;
+      try { localStorage.setItem('lens', name); } catch (e) {}
+      layoutLive();
+    }
+
+    lensToggle.addEventListener('click', (e) => {
+      e.stopPropagation();
+      selectLens(selectedLens === 'top' ? 'bottom' : 'top');
+    });
+
+    // Tocar numa lente: tela cheia nela (em paisagem, se o celular deixar); de novo, sai
     cams.addEventListener('click', (e) => {
-      if (e.target.closest('.ptz-wrap, .zoom-wrap')) return;
+      if (e.target.closest('.ptz-wrap, .zoom-wrap, .lens-toggle')) return;
       const cam = e.target.closest('.cam');
       if (!cam) return;
-      expandedCam = expandedCam ? null : cam.dataset.cam;
-      cams.classList.toggle('expanded', !!expandedCam);
-      cams.querySelectorAll('.cam').forEach(c =>
-        c.classList.toggle('focus', c.dataset.cam === expandedCam));
-      layoutLive();
+      if (isFullscreen()) {
+        (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+        return;
+      }
+      selectLens(cam.dataset.cam);
+      const req = player.requestFullscreen || player.webkitRequestFullscreen;
+      if (!req) return;
+      Promise.resolve(req.call(player)).then(() => {
+        if (screen.orientation && screen.orientation.lock) {
+          screen.orientation.lock('landscape').catch(() => {});
+        }
+      }).catch(() => {});
     });
 
     // Qualidade: SD = substream (leve), HD = stream principal reduzido (mais CPU no servidor)
@@ -483,12 +557,11 @@
       }
     }
 
-    // Só mantém o stream aberto com a aba "Ao vivo" visível: sem espectadores,
+    // Só mantém o stream aberto com a página visível: sem espectadores,
     // o servidor para de decodificar a câmera (economiza CPU).
-    let currentTab = 'live';
     let liveActive = false;
     function updateLive() {
-      const want = currentTab === 'live' && !document.hidden;
+      const want = !document.hidden && playerMode === 'live';
       if (want === liveActive) return;
       liveActive = want;
       if (want) {
@@ -547,8 +620,9 @@
         zoomLevels[name] = btn.dataset.zoom === 'in'
           ? Math.min(zoomLevels[name] * ZOOM_STEP, ZOOM_MAX)
           : Math.max(zoomLevels[name] / ZOOM_STEP, 1);
-        cam.querySelector('.feed').style.transform =
-          zoomLevels[name] > 1 ? 'scale(' + zoomLevels[name].toFixed(3) + ')' : '';
+        const t = zoomLevels[name] > 1 ? 'scale(' + zoomLevels[name].toFixed(3) + ')' : '';
+        cam.querySelector('.feed').style.transform = t;
+        cam.querySelector('.rec-feed').style.transform = t;
       });
     });
 
@@ -621,7 +695,7 @@
 
     const pb = {
       video: document.getElementById('playback-feed'),
-      overlay: document.getElementById('playback-overlay'),
+      overlay: document.getElementById('overlay'),
       session: 0,      // incrementa a cada troca; respostas de sessões velhas são ignoradas
       abort: null,
       ms: null,
@@ -746,9 +820,11 @@
       }
     }
 
-    // Toca a gravação a partir de startTs ("YYYY-MM-DD HH:MM:SS")
+    // Toca a gravação a partir de startTs ("YYYY-MM-DD HH:MM:SS"), no player do topo
     async function streamPlay(startTs) {
+      setPlayerMode('rec');
       stopStream();
+      document.getElementById('pb-clock').textContent = startTs.slice(11, 19);
       const session = pb.session;
       pb.date = startTs.slice(0, 10);
       if (!supportsHevc()) {
@@ -776,12 +852,6 @@
       else pb.video.pause();
     }
 
-    function toggleFullscreen() {
-      const wrap = document.getElementById('playback-wrapper');
-      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-      else (wrap.requestFullscreen || wrap.webkitRequestFullscreen).call(wrap);
-    }
-
     function updatePlayButton() {
       const btn = document.getElementById('pb-play');
       btn.disabled = !pb.ms;
@@ -795,20 +865,62 @@
       if (pb.ms) document.getElementById('pb-clock').textContent = fmtClock(pb.video.currentTime);
     });
 
+    // ── Modo do player e desenho da gravação nos canvas ──
+    const recCanvases = document.querySelectorAll('.rec-feed');
+    let drawRaf = 0;
+    let lastDrawn = -1;
+
+    function setPlayerMode(mode) {
+      if (mode === playerMode) return;
+      playerMode = mode;
+      cams.dataset.mode = mode;
+      document.getElementById('live-actions').hidden = mode !== 'live';
+      document.getElementById('rec-actions').hidden = mode !== 'rec';
+      if (mode === 'live') {
+        stopStream();
+        cancelAnimationFrame(drawRaf);
+        drawRaf = 0;
+        recCanvases.forEach(c => c.getContext('2d').clearRect(0, 0, c.width, c.height));
+      } else {
+        lastDrawn = -1;
+        if (!drawRaf) drawRaf = requestAnimationFrame(drawLoop);
+      }
+      updateLive();
+      layoutLive();
+    }
+
+    // Desenha em cada lente visível a metade correspondente do quadro (2304x2592:
+    // lente de cima em cima, de baixo embaixo)
+    function drawRecFrame() {
+      const v = pb.video, vw = v.videoWidth, vh = v.videoHeight;
+      if (!vw || !vh || v.readyState < 2) return;
+      const dpr = window.devicePixelRatio || 1;
+      recCanvases.forEach(c => {
+        const cam = c.closest('.cam');
+        if (cam.classList.contains('hidden-lens')) return;
+        const w = Math.round(c.clientWidth * dpr), h = Math.round(c.clientHeight * dpr);
+        if (!w || !h) return;
+        if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+        const sy = cam.dataset.cam === 'top' ? 0 : vh / 2;
+        c.getContext('2d').drawImage(v, 0, sy, vw, vh / 2, 0, 0, w, h);
+      });
+    }
+
+    function drawLoop() {
+      drawRaf = 0;
+      if (playerMode !== 'rec') return;
+      if (pb.video.currentTime !== lastDrawn && pb.video.readyState >= 2) {
+        lastDrawn = pb.video.currentTime;
+        drawRecFrame();
+      }
+      drawRaf = requestAnimationFrame(drawLoop);
+    }
+
     function playRecording(i) {
       const r = currentRecordings[i];
       if (!r) return;
-      const section = document.getElementById('playback-section');
-      section.style.display = 'flex';
-      document.getElementById('playback-info').textContent = `${r.start} → ${r.end}`;
-      document.getElementById('pb-clock').textContent = r.start.slice(11, 19);
       streamPlay(r.start);
-      section.scrollIntoView({ behavior: 'smooth' });
-    }
-
-    function stopPlayback() {
-      stopStream();
-      document.getElementById('playback-section').style.display = 'none';
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   </script>
 

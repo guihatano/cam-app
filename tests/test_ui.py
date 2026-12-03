@@ -30,7 +30,6 @@ def test_player_has_own_controls_instead_of_native(auth_client):
 
     assert "controls" not in video_tag
     assert 'id="pb-play"' in html
-    assert 'id="pb-fullscreen"' in html
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node não instalado")
@@ -44,3 +43,24 @@ def test_inline_script_syntax(auth_client, tmp_path):
     result = subprocess.run(["node", "--check", str(js)], capture_output=True, text=True)
 
     assert result.returncode == 0, result.stderr
+
+
+def test_single_player_on_top_with_lens_toggle(auth_client):
+    html = index_html(auth_client)
+
+    assert 'id="player"' in html
+    assert 'id="lens-toggle"' in html
+    assert 'id="action-bar"' in html
+    # player fica antes das abas (topo da página, compartilhado pelas abas)
+    assert html.index('id="cams"') < html.index('class="tabs"')
+
+
+def test_recording_plays_in_the_single_player(auth_client):
+    html = index_html(auth_client)
+
+    assert html.count('class="rec-feed"') == 2  # um canvas por lente
+    assert 'id="go-live"' in html
+    assert 'id="playback-section"' not in html
+    # o <video> MSE mora dentro do player do topo
+    player = html[html.index('id="player"'):html.index('class="tabs"')]
+    assert 'id="playback-feed"' in player
