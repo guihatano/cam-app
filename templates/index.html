@@ -157,6 +157,10 @@
       background: #111;
       font-size: 0.9rem;
       color: #555;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 12px;
+      text-align: center;
     }
 
     .overlay.hidden { display: none; }
@@ -756,6 +760,8 @@
     const BUFFER_AHEAD_MAX = 90;     // s à frente: para de ler o stream
     const BUFFER_AHEAD_RESUME = 60;  // s à frente: volta a ler
     const BUFFER_BEHIND_KEEP = 30;   // s para trás mantidos no buffer
+    const STREAM_RETRIES = 3;        // quedas seguidas antes de pedir "Tentar de novo"
+    const WAIT_NEW_MS = 30000;       // hoje, no fim do gravado: tenta de novo a cada 30 s
 
     const pb = {
       video: document.getElementById('playback-feed'),
@@ -767,6 +773,8 @@
       date: null,
       streamStart: null,
       streamEnd: null,
+      waitingNew: false,  // hoje, no fim do gravado: esperando a câmera fechar o próximo arquivo
+      dayEnded: false,    // dia passado: não há mais gravação depois do que está no buffer
     };
 
     function supportsHevc() {
@@ -785,8 +793,54 @@
         .map(n => String(n).padStart(2, '0')).join(':');
     }
 
-    function showPbOverlay(text) {
+    // Depois que o corpo de um /api/stream (um arquivo da câmera) termina: de onde
+    // pedir o próximo. Chegou até ~3 s do fim do arquivo: o seguinte, a partir do
+    // fim dele (no servidor o fim é exclusivo, cai no próximo arquivo); senão (a
+    // câmera parou antes), retoma do fim do que chegou. null = passou da meia-noite.
+    function nextStart(date, bufEnd, streamEnd) {
+      let fileEnd = null;
+      if (streamEnd) fileEnd = secOfDay(streamEnd) + (streamEnd.slice(0, 10) > date ? 86400 : 0);
+      const at = fileEnd !== null && bufEnd >= fileEnd - 3 ? fileEnd : bufEnd;
+      return at < 86400 ? date + ' ' + fmtClock(at) : null;
+    }
+
+    // Buraco na gravação = buraco no buffered. Devolve para onde pular (início do
+    // próximo trecho) ou null. ranges: [[início, fim], ...] em ordem.
+    function gapTarget(ranges, t) {
+      for (let i = 0; i < ranges.length; i++) {
+        const [start, end] = ranges[i];
+        if (t < start - 0.05) return start;
+        if (t <= end) return end - t < 0.3 && i + 1 < ranges.length ? ranges[i + 1][0] : null;
+      }
+      return null;
+    }
+
+    function skipGap() {
+      if (!pb.ms) return;
+      const b = pb.video.buffered, ranges = [];
+      for (let i = 0; i < b.length; i++) ranges.push([b.start(i), b.end(i)]);
+      const to = gapTarget(ranges, pb.video.currentTime);
+      if (to !== null) pb.video.currentTime = to;
+    }
+
+    // Fim do que já chegou (segundo do dia) ou null
+    function bufferedEnd() {
+      const b = pb.video.buffered;
+      return b.length ? b.end(b.length - 1) : null;
+    }
+
+    function sleep(ms) {
+      return new Promise(resolve => setTimeout(resolve, ms));
+    }
+
+    function showPbOverlay(text, action) {
       pb.overlay.textContent = text;
+      if (action) {
+        const btn = document.createElement('button');
+        btn.textContent = action.label;
+        btn.addEventListener('click', (e) => { e.stopPropagation(); action.run(); });
+        pb.overlay.appendChild(btn);
+      }
       pb.overlay.classList.remove('hidden');
     }
 
@@ -849,6 +903,7 @@
       pb.ms = null;
       pb.sb = null;
       pb.streamStart = pb.streamEnd = null;
+      pb.waitingNew = pb.dayEnded = false;
       pb.video.pause();
       pb.video.removeAttribute('src');
       pb.video.load();
@@ -861,9 +916,16 @@
       pb.abort = ctrl;
       const resp = await fetch('/api/stream?start=' + encodeURIComponent(startTs), { signal: ctrl.signal });
       if (session !== pb.session) return false;
-      if (!resp.ok) throw new Error((await resp.text()) || ('HTTP ' + resp.status));
+      if (!resp.ok) {
+        const err = new Error((await resp.text()) || ('HTTP ' + resp.status));
+        err.status = resp.status;
+        throw err;
+      }
       pb.streamStart = resp.headers.get('X-Stream-Start');
       pb.streamEnd = resp.headers.get('X-Stream-End');
+      // O stream anterior pode ter caído no meio de um fragmento: zera o parser
+      // antes de trocar o offset (cada resposta é um MP4 novo começando em 0)
+      if (pb.ms.readyState === 'open') pb.sb.abort();
       pb.sb.timestampOffset = secOfDay(pb.streamStart);
       const reader = resp.body.getReader();
       for (;;) {
@@ -872,6 +934,8 @@
         if (done) return true;
         await appendChunk(value);
         if (session !== pb.session) return false;
+        pb.waitingNew = false;
+        skipGap();  // parado na beira de um buraco: o trecho seguinte acabou de chegar
         if (pb.video.paused && pb.video.readyState < 2 && pb.video.buffered.length) {
           // Primeiro pedaço tocável: vai para o início dele e toca
           pb.video.currentTime = pb.video.buffered.start(0);
@@ -903,12 +967,72 @@
       if (session !== pb.session) return;
       URL.revokeObjectURL(pb.video.src);
       pb.sb = ms.addSourceBuffer(HEVC_MIME);
-      try {
-        if (await fetchInto(session, startTs) && ms.readyState === 'open') ms.endOfStream();
-      } catch (e) {
-        if (e.name === 'AbortError' || session !== pb.session) return;
-        showPbOverlay('Erro: ' + e.message);
+      streamLoop(session, startTs);
+    }
+
+    // Avanço contínuo: cada /api/stream cobre um arquivo da câmera; quando o corpo
+    // termina, pede o próximo (ou retoma do fim do que chegou), tudo no mesmo
+    // SourceBuffer. Quedas: retoma depois de 1 s, até STREAM_RETRIES seguidas.
+    // Trocar de horário ou voltar ao ao vivo muda a sessão e encerra o laço.
+    async function streamLoop(session, startTs) {
+      let next = startTs, failures = 0;
+      for (;;) {
+        const before = bufferedEnd();
+        let fault = null;
+        try {
+          if (!await fetchInto(session, next)) return;
+        } catch (e) {
+          if (e.name === 'AbortError' || session !== pb.session) return;
+          if (e.status === 404) {
+            if (!await noMoreRecordings(session)) return;
+            continue;  // hoje: tenta o mesmo horário de novo
+          }
+          if (e.status && e.status < 500) { showPbOverlay('Erro: ' + e.message); return; }
+          fault = e;
+        }
+        const end = bufferedEnd();
+        if (!fault && end !== null && (before === null || end > before + 0.5)) {
+          failures = 0;
+          next = nextStart(pb.date, end, pb.streamEnd);
+          if (next === null) { endOfDay(); return; }
+          continue;
+        }
+        // Caiu ou veio vazio: retoma do fim do que chegou
+        if (end !== null) next = pb.date + ' ' + fmtClock(end);
+        if (++failures > STREAM_RETRIES) {
+          const at = next;
+          showPbOverlay('Erro: ' + (fault ? fault.message : 'a câmera parou de enviar vídeo'),
+            { label: 'Tentar de novo', run: () => streamPlay(at) });
+          return;
+        }
+        await sleep(1000);
+        if (session !== pb.session) return;
       }
+    }
+
+    // 404: não há gravação depois deste horário. Hoje a câmera ainda está
+    // gravando: espera 30 s, recarrega a régua e devolve true (tentar de novo).
+    // Dia passado: fim.
+    async function noMoreRecordings(session) {
+      if (pb.date !== localDateStr(new Date())) {
+        endOfDay();
+        return false;
+      }
+      pb.waitingNew = true;
+      if (bufferedAhead() <= 0) showPbOverlay('Aguardando novas gravações...');
+      await sleep(WAIT_NEW_MS);
+      if (session !== pb.session) return false;
+      if (tl.date === pb.date) tlReload();
+      return true;
+    }
+
+    function endOfDay() {
+      pb.dayEnded = true;
+      if (!pb.video.buffered.length) {
+        showPbOverlay('Sem gravações depois deste horário');
+        return;
+      }
+      if (pb.ms.readyState === 'open' && !pb.sb.updating) pb.ms.endOfStream();
     }
 
     function togglePlay() {
@@ -923,6 +1047,14 @@
     }
 
     pb.video.addEventListener('playing', () => pb.overlay.classList.add('hidden'));
+    pb.video.addEventListener('timeupdate', skipGap);
+    pb.video.addEventListener('waiting', () => {
+      skipGap();
+      if (pb.waitingNew) showPbOverlay('Aguardando novas gravações...');
+    });
+    pb.video.addEventListener('ended', () => {
+      if (pb.dayEnded) showPbOverlay('Fim das gravações do dia');
+    });
     pb.video.addEventListener('play', updatePlayButton);
     pb.video.addEventListener('pause', updatePlayButton);
     pb.video.addEventListener('timeupdate', () => {
@@ -1241,22 +1373,41 @@
       }
       let data;
       try {
-        const resp = await fetch('/api/recordings?date=' + encodeURIComponent(date));
-        data = await resp.json();
-        if (!resp.ok || data.error) throw new Error(data.error || ('HTTP ' + resp.status));
+        data = await fetchDay(date);
       } catch (e) {
         if (load === tl.load) tl.msg.textContent = 'Erro: ' + (e.message || 'falha ao buscar as gravações');
         return;
       }
       if (load !== tl.load) return;
+      tlSetData(data);
+      if (playerMode === 'rec' && pb.date === tl.date) return;  // já tocando: a régua acompanha
+      const ends = tl.recordings.map(recSpan).filter(Boolean).map(s => s[1]);
+      if (ends.length) tlScrollTo(Math.max(...ends));
+    }
+
+    async function fetchDay(date) {
+      const resp = await fetch('/api/recordings?date=' + encodeURIComponent(date));
+      const data = await resp.json();
+      if (!resp.ok || data.error) throw new Error(data.error || ('HTTP ' + resp.status));
+      return data;
+    }
+
+    function tlSetData(data) {
       tl.recordings = data.recordings || [];
       tl.events = data.events || [];
       tl.loaded = true;
       tlRender();
       tl.msg.textContent = tl.recordings.length ? '' : 'Nenhuma gravação nesta data';
-      if (playerMode === 'rec' && pb.date === tl.date) return;  // já tocando: a régua acompanha
-      const ends = tl.recordings.map(recSpan).filter(Boolean).map(s => s[1]);
-      if (ends.length) tlScrollTo(Math.max(...ends));
+    }
+
+    // Recarrega régua e cards do dia mostrado (gravações novas de hoje), sem
+    // mexer na rolagem nem no cursor
+    async function tlReload() {
+      const load = ++tl.load, date = tl.date;
+      try {
+        const data = await fetchDay(date);
+        if (load === tl.load && date === tl.date) tlSetData(data);
+      } catch (e) {}  // a régua antiga continua valendo
     }
 
     // Abrir a aba: carrega o dia na 1ª vez; hoje sempre recarrega (gravações novas)

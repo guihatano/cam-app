@@ -133,3 +133,45 @@ def test_event_cards_stay_at_their_time_unless_pushed_by_the_card_above(auth_cli
 
     # 1º centrado no horário; 2º empurrado para baixo do 1º (+8 px); 3º livre
     assert tops == [64, 144, 364]
+
+
+@needs_node
+def test_next_stream_starts_where_complete_file_ended(auth_client):
+    html = index_html(auth_client)
+    fns = ["secOfDay", "fmtClock", "nextStart"]
+
+    # chegou até ~3 s do fim do arquivo: pede o seguinte a partir do fim dele
+    assert run_js(html, fns, "nextStart('2026-12-02', 52798.5, '2026-12-02 14:40:00')") \
+        == "2026-12-02 14:40:00"
+    # o corpo terminou antes (a câmera parou): retoma do fim do que chegou
+    assert run_js(html, fns, "nextStart('2026-12-02', 52700.7, '2026-12-02 14:40:00')") \
+        == "2026-12-02 14:38:20"
+    # sem X-Stream-End: retoma do fim do que chegou
+    assert run_js(html, fns, "nextStart('2026-12-02', 52700.7, null)") == "2026-12-02 14:38:20"
+
+
+@needs_node
+def test_next_stream_stops_at_midnight(auth_client):
+    html = index_html(auth_client)
+    fns = ["secOfDay", "fmtClock", "nextStart"]
+
+    # arquivo que atravessa a meia-noite, inteiro: o dia acabou
+    assert run_js(html, fns, "nextStart('2026-12-02', 86519, '2026-12-03 00:02:00')") is None
+    # interrompido antes da meia-noite: retoma
+    assert run_js(html, fns, "nextStart('2026-12-02', 86390.2, '2026-12-03 00:02:00')") \
+        == "2026-12-02 23:59:50"
+
+
+@needs_node
+def test_gap_in_recording_is_skipped(auth_client):
+    html = index_html(auth_client)
+    ranges = "[[100, 200], [300, 400]]"
+
+    def target(t):
+        return run_js(html, ["gapTarget"], f"gapTarget({ranges}, {t})")
+
+    assert target(150) is None      # no meio do trecho: nada
+    assert target(199.8) == 300     # a < 0,3 s do fim, com trecho seguinte: pula
+    assert target(250) == 300       # caiu no buraco: vai para o próximo trecho
+    assert target(399.9) is None    # fim do último trecho: espera chegar mais
+    assert target(99.99) is None    # arredondamento no início do trecho
