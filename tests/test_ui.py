@@ -3,11 +3,15 @@
 Sem framework de teste JS (seria dependência nova). As checagens visuais ficam
 para o navegador.
 """
+import json
 import re
 import shutil
 import subprocess
 
 import pytest
+
+
+needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="node não instalado")
 
 
 def index_html(auth_client):
@@ -83,3 +87,49 @@ def test_default_date_is_local_not_utc(auth_client):
 
     # toISOString() é UTC: depois das 21h no Brasil mostraria o dia seguinte
     assert "toISOString().slice(0,10)" not in html
+
+
+def js_function(html, name):
+    """Fonte de uma função nomeada do script inline (até a chave na mesma indentação)."""
+    m = re.search(r"\n([ \t]*)function " + name + r"\(.*?\n\1}\n", html, re.S)
+    assert m, f"função {name} não encontrada"
+    return m.group(0)
+
+
+def run_js(html, names, expr):
+    """Roda funções puras do script inline no node e devolve o resultado de expr."""
+    src = "".join(js_function(html, n) for n in names)
+    src += f"\nconsole.log(JSON.stringify({expr}));"
+    result = subprocess.run(["node", "-e", src], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+def test_timeline_shows_event_cards_with_camera_photo(auth_client):
+    html = index_html(auth_client)
+
+    assert ".event-card {" in html
+    assert "/api/thumb?ts=" in html
+    assert 'loading="lazy"' in html or "loading = 'lazy'" in html
+    # a foto tem as duas lentes empilhadas: o card mostra a lente do player
+    assert '[data-lens="bottom"]' in html
+
+
+@needs_node
+def test_event_duration_uses_icsee_format(auth_client):
+    html = index_html(auth_client)
+
+    durs = run_js(html, ["fmtDur"], "[fmtDur(54), fmtDur(188), fmtDur(0), fmtDur(3600)]")
+
+    assert durs == ["0'54\"", "3'08\"", "0'00\"", "60'00\""]
+
+
+@needs_node
+def test_event_cards_stay_at_their_time_unless_pushed_by_the_card_above(auth_client):
+    html = index_html(auth_client)
+
+    # centros desejados (px), do mais recente (em cima) para o mais antigo
+    tops = run_js(html, ["stackCards"], "stackCards([100, 120, 400], 72, 8)")
+
+    # 1º centrado no horário; 2º empurrado para baixo do 1º (+8 px); 3º livre
+    assert tops == [64, 144, 364]
