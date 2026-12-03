@@ -311,7 +311,7 @@
     .tl-now { position: absolute; left: 80px; right: 0; height: 0; border-top: 1px dashed #f87171; }
 
     /* Cards de evento: foto da câmera (só a lente do player), hora e duração.
-       A altura fixa entra no empilhamento (CARD_H no JS). */
+       A altura fixa entra no agrupamento (CARD_H no JS). */
     .event-card {
       position: absolute;
       left: 112px;
@@ -349,13 +349,18 @@
       background: linear-gradient(rgba(0, 0, 0, 0.7), transparent);
       pointer-events: none;
     }
-    /* Traço do horário na faixa até o card, quando o card foi empurrado para baixo */
-    .ev-link {
+    /* Eventos a mais no mesmo card (próximos demais para caber cada um no seu) */
+    .ev-more {
       position: absolute;
-      left: 100px;
-      width: 11px;
-      border: 1px solid rgba(20, 184, 166, 0.6);
-      border-left: none;
+      right: 4px;
+      bottom: 4px;
+      z-index: 1;
+      padding: 1px 6px;
+      border-radius: 8px;
+      background: rgba(20, 184, 166, 0.9);
+      color: #fff;
+      font-size: 0.7rem;
+      font-weight: 600;
       pointer-events: none;
     }
     .tl-cursor {
@@ -1139,6 +1144,7 @@
       recordings: [],
       events: [],            // eventos de movimento (cards)
       cardsBottom: 0,        // fundo do último card (px no .tl-day)
+      cardOf: [],            // índice do evento -> card que o mostra (grupos)
       playingEvent: -1,      // índice do evento tocando (card destacado)
       load: 0,               // incrementa a cada carga; respostas velhas são ignoradas
       cursorSec: 0,          // horário sob o cursor (segundo do dia)
@@ -1178,18 +1184,23 @@
       return Math.floor(sec / 60) + "'" + String(sec % 60).padStart(2, '0') + '"';
     }
 
-    // Topo de cada card: centrado no horário do evento ou, se não couber, logo
-    // abaixo do card de cima. centers em ordem crescente (do mais recente para o
-    // mais antigo).
-    function stackCards(centers, cardH, gap) {
-      const tops = [];
+    // Agrupa os eventos em cards que nunca saem do horário: o card fica centrado
+    // no evento mais recente do grupo e os seguintes que encostariam nele
+    // (topo < fundo + gap) entram no mesmo card. centers em ordem crescente (do
+    // mais recente para o mais antigo); members = índices em centers.
+    function groupCards(centers, cardH, gap) {
+      const groups = [];
       let bottom = -Infinity;
-      for (const c of centers) {
-        const top = Math.max(c - cardH / 2, bottom + gap);
-        tops.push(top);
+      centers.forEach((c, k) => {
+        const top = c - cardH / 2;
+        if (top < bottom + gap) {
+          groups[groups.length - 1].members.push(k);
+          return;
+        }
+        groups.push({ top, members: [k] });
         bottom = top + cardH;
-      }
-      return tops;
+      });
+      return groups;
     }
 
     // Posição vertical de um horário dentro do .tl-day (recente em cima)
@@ -1278,32 +1289,35 @@
       tlUpdateNow();
     }
 
-    // Cards de evento do mais recente para o mais antigo, empilhados sem sobrepor
+    // Cards de evento no horário de cada um; eventos próximos dividem um card
+    // (foto do mais recente + "+N"). Com mais zoom, os grupos se separam.
     function tlRenderCards(frag) {
       const spans = tl.events.map(recSpan);
       const order = tl.events.map((ev, i) => i).filter(i => spans[i]).reverse();
-      const tops = stackCards(order.map(i => tlY(spans[i][0])), CARD_H, CARD_GAP);
+      const groups = groupCards(order.map(i => tlY(spans[i][0])), CARD_H, CARD_GAP);
+      tl.cardOf = [];
       tl.cardsBottom = 0;
       tl.playingEvent = -1;
-      order.forEach((i, k) => {
-        const y = tlY(spans[i][0]), top = tops[k];
-        frag.appendChild(eventCard(tl.events[i], i, spans[i], top));
-        if (top + CARD_H / 2 - y > 2) {
-          const link = document.createElement('div');
-          link.className = 'ev-link';
-          link.style.top = y + 'px';
-          link.style.height = (top + CARD_H / 2 - y) + 'px';
-          frag.appendChild(link);
-        }
-        tl.cardsBottom = top + CARD_H;
-      });
+      for (const g of groups) {
+        const i = order[g.members[0]];
+        const card = eventCard(tl.events[i], i, spans[i], g.top, g.members.length - 1);
+        g.members.forEach(k => { tl.cardOf[order[k]] = card; });
+        frag.appendChild(card);
+        tl.cardsBottom = g.top + CARD_H;
+      }
     }
 
-    function eventCard(ev, i, span, top) {
+    function eventCard(ev, i, span, top, more) {
       const card = document.createElement('div');
       card.className = 'event-card';
       card.dataset.i = i;
       card.style.top = top + 'px';
+      if (more) {
+        const badge = document.createElement('span');
+        badge.className = 'ev-more';
+        badge.textContent = '+' + more;
+        card.appendChild(badge);
+      }
       const thumb = document.createElement('div');
       thumb.className = 'ev-thumb';
       const noPhoto = () => { thumb.classList.add('no-photo'); thumb.textContent = '🎞'; };
@@ -1324,7 +1338,7 @@
       const dur = document.createElement('span');
       dur.textContent = fmtDur(span[1] - span[0]);
       info.append(time, dur);
-      card.append(thumb, info);
+      card.prepend(thumb, info);
       return card;
     }
 
@@ -1338,7 +1352,7 @@
       if (i === tl.playingEvent) return;
       tl.playingEvent = i;
       tl.day.querySelectorAll('.event-card.playing').forEach(c => c.classList.remove('playing'));
-      const card = i >= 0 && tl.day.querySelector('.event-card[data-i="' + i + '"]');
+      const card = i >= 0 && tl.cardOf[i];
       if (card) card.classList.add('playing');
     }
 

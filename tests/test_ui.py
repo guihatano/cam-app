@@ -125,14 +125,25 @@ def test_event_duration_uses_icsee_format(auth_client):
 
 
 @needs_node
-def test_event_cards_stay_at_their_time_unless_pushed_by_the_card_above(auth_client):
+def test_close_events_share_one_card_at_the_most_recent_event(auth_client):
     html = index_html(auth_client)
 
-    # centros desejados (px), do mais recente (em cima) para o mais antigo
-    tops = run_js(html, ["stackCards"], "stackCards([100, 120, 400], 72, 8)")
+    # centros (px) dos eventos, do mais recente (em cima) para o mais antigo
+    groups = run_js(html, ["groupCards"], "groupCards([100, 120, 170, 400], 72, 8)")
 
-    # 1º centrado no horário; 2º empurrado para baixo do 1º (+8 px); 3º livre
-    assert tops == [64, 144, 364]
+    # o card fica centrado no evento mais recente do grupo, nunca empurrado;
+    # os que encostariam nele (topo < fundo + 8) entram no mesmo card
+    assert groups == [{"top": 64, "members": [0, 1, 2]}, {"top": 364, "members": [3]}]
+
+
+@needs_node
+def test_events_that_fit_get_their_own_card(auth_client):
+    html = index_html(auth_client)
+
+    groups = run_js(html, ["groupCards"], "groupCards([100, 190, 280], 72, 8)")
+
+    assert [g["members"] for g in groups] == [[0], [1], [2]]
+    assert [g["top"] for g in groups] == [64, 154, 244]
 
 
 @needs_node
