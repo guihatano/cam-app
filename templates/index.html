@@ -269,16 +269,26 @@
 
     /* O tempo cresce para cima (recente em cima). O cursor fica parado; a régua
        rola por baixo dele. */
-    .tl-wrap { position: relative; width: 100%; }
-    .timeline {
+    .tl-wrap {
+      position: relative;
+      width: 100%;
+      display: flex;
+      background: #111;
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    .timeline, .tl-cards {
       height: 300px;  /* layoutTimeline() ajusta para preencher a tela */
       overflow-y: auto;
       overscroll-behavior: contain;
-      background: #111;
-      border-radius: 8px;
       user-select: none;
       -webkit-user-select: none;
     }
+    .timeline { flex: 0 0 108px; scrollbar-width: none; }
+    .timeline::-webkit-scrollbar { display: none; }
+    .tl-cards { flex: 1; }
+    .tl-cards-inner { position: relative; }
+    .tl-list { position: absolute; left: 0; right: 0; }
     .tl-inner { position: relative; }
     .tl-day { position: absolute; left: 0; right: 0; }
     .tl-hour {
@@ -311,10 +321,10 @@
     .tl-now { position: absolute; left: 80px; right: 0; height: 0; border-top: 1px dashed #f87171; }
 
     /* Cards de evento: foto da câmera (só a lente do player), hora e duração.
-       A altura fixa entra no agrupamento (CARD_H no JS). */
+       A altura fixa entra na fila sincronizada (CARD_H no JS). */
     .event-card {
       position: absolute;
-      left: 112px;
+      left: 4px;
       width: 128px;
       height: 72px;
       border-radius: 6px;
@@ -327,7 +337,7 @@
     .ev-thumb { position: absolute; inset: 0; overflow: hidden; }
     /* foto 640x720 = duas lentes 16:9 empilhadas, como as .feed do ao vivo */
     .ev-thumb img { position: absolute; left: 0; top: 0; width: 100%; height: 200%; display: block; }
-    .timeline[data-lens="bottom"] .ev-thumb img { top: -100%; }
+    .tl-cards[data-lens="bottom"] .ev-thumb img { top: -100%; }
     .ev-thumb.no-photo {
       display: flex;
       align-items: center;
@@ -349,24 +359,10 @@
       background: linear-gradient(rgba(0, 0, 0, 0.7), transparent);
       pointer-events: none;
     }
-    /* Eventos a mais no mesmo card (próximos demais para caber cada um no seu) */
-    .ev-more {
-      position: absolute;
-      right: 4px;
-      bottom: 4px;
-      z-index: 1;
-      padding: 1px 6px;
-      border-radius: 8px;
-      background: rgba(20, 184, 166, 0.9);
-      color: #fff;
-      font-size: 0.7rem;
-      font-weight: 600;
-      pointer-events: none;
-    }
     .tl-cursor {
       position: absolute;
       left: 0;
-      width: 108px;  /* do horário até depois da faixa */
+      width: 112px;  /* do horário até a fila de cards */
       height: 0;
       border-top: 2px solid #14b8a6;
       pointer-events: none;
@@ -511,11 +507,18 @@
       <input type="date" id="rec-date" />
     </div>
 
-    <!-- Timeline do dia: rolar e soltar (ou tocar num ponto) toca daquele horário -->
+    <!-- Timeline do dia: régua à esquerda e fila de cards à direita, cada uma
+         com rolagem própria e sincronizadas pelo horário do cursor. Rolar e
+         soltar (ou tocar num ponto/card) toca daquele horário. -->
     <div class="tl-wrap">
       <div class="timeline" id="timeline">
         <div class="tl-inner" id="tl-inner">
           <div class="tl-day" id="tl-day"></div>
+        </div>
+      </div>
+      <div class="tl-cards" id="tl-cards">
+        <div class="tl-cards-inner" id="tl-cards-inner">
+          <div class="tl-list" id="tl-list"></div>
         </div>
       </div>
       <div class="tl-cursor" id="tl-cursor"><span id="tl-cursor-time">--:--:--</span></div>
@@ -640,7 +643,7 @@
     function selectLens(name) {
       selectedLens = name;
       try { localStorage.setItem('lens', name); } catch (e) {}
-      document.getElementById('timeline').dataset.lens = name;  // fotos dos cards
+      document.getElementById('tl-cards').dataset.lens = name;  // fotos dos cards
       layoutLive();
     }
 
@@ -1120,9 +1123,11 @@
     // ── Timeline do dia (aba Gravações) ──────────
     // Régua vertical com o dia inteiro: o tempo cresce para cima (recente em
     // cima). O cursor fica parado a 30% da altura visível e a régua rola por
-    // baixo dele. Rolar e soltar (400 ms parado) ou tocar num ponto toca daquele
-    // horário. Rolagem feita pelo código (carregar o dia, acompanhar a
-    // reprodução) não escolhe nada: só conta a que começa com dedo, mouse ou roda.
+    // baixo dele. Ao lado, a fila de cards de evento, sincronizada pelo horário
+    // do cursor (a coluna arrastada manda, a outra acompanha). Rolar e soltar
+    // (400 ms parado) ou tocar num ponto/card toca daquele horário. Rolagem feita
+    // pelo código (carregar o dia, acompanhar a reprodução) não escolhe nada: só
+    // conta a que começa com dedo, mouse ou roda.
     const DAY_SEC = 86400;
     const TL_CURSOR_AT = 0.3;  // posição do cursor (fração da altura visível)
     const TL_SETTLE_MS = 400;  // rolagem parada por esse tempo = escolher o horário
@@ -1131,6 +1136,9 @@
       el: document.getElementById('timeline'),
       inner: document.getElementById('tl-inner'),
       day: document.getElementById('tl-day'),
+      cards: document.getElementById('tl-cards'),
+      cardsInner: document.getElementById('tl-cards-inner'),
+      list: document.getElementById('tl-list'),
       cursor: document.getElementById('tl-cursor'),
       cursorTime: document.getElementById('tl-cursor-time'),
       msg: document.getElementById('tl-msg'),
@@ -1143,9 +1151,10 @@
       loaded: false,         // o dia mostrado já veio da câmera
       recordings: [],
       events: [],            // eventos de movimento (cards)
-      cardsBottom: 0,        // fundo do último card (px no .tl-day)
-      cardOf: [],            // índice do evento -> card que o mostra (grupos)
+      cardSpans: [],         // [início, fim] de cada card da fila (mais recente primeiro)
+      cardEls: [],           // índice do evento -> card
       playingEvent: -1,      // índice do evento tocando (card destacado)
+      master: null,          // coluna que o usuário está rolando: 'ruler' | 'cards'
       load: 0,               // incrementa a cada carga; respostas velhas são ignoradas
       cursorSec: 0,          // horário sob o cursor (segundo do dia)
       touching: false,       // dedo (ou botão do mouse) na timeline
@@ -1184,23 +1193,45 @@
       return Math.floor(sec / 60) + "'" + String(sec % 60).padStart(2, '0') + '"';
     }
 
-    // Agrupa os eventos em cards que nunca saem do horário: o card fica centrado
-    // no evento mais recente do grupo e os seguintes que encostariam nele
-    // (topo < fundo + gap) entram no mesmo card. centers em ordem crescente (do
-    // mais recente para o mais antigo); members = índices em centers.
-    function groupCards(centers, cardH, gap) {
-      const groups = [];
-      let bottom = -Infinity;
-      centers.forEach((c, k) => {
-        const top = c - cardH / 2;
-        if (top < bottom + gap) {
-          groups[groups.length - 1].members.push(k);
-          return;
+    // Fila de cards sincronizada (como no iCSee): os cards ficam em fila, do mais
+    // recente para o mais antigo, e a fila anda para o card do horário do cursor
+    // parar no cursor. Dentro do card, topo = fim do evento e base = início; a
+    // folga entre dois cards representa o tempo sem eventos entre eles.
+    // spans: [[início, fim], ...] do mais recente para o mais antigo.
+    // listOffset: horário -> posição na fila (px, 0 = topo do 1º card).
+    function listOffset(spans, sec, cardH, gap) {
+      const slot = cardH + gap;
+      for (let k = 0; k < spans.length; k++) {
+        const [start, end] = spans[k];
+        if (sec >= end) return k * slot;  // só chega aqui com k = 0 (depois do último evento)
+        if (sec >= start) return k * slot + (end - sec) / (end - start) * cardH;
+        if (k + 1 < spans.length && sec >= spans[k + 1][1]) {
+          return k * slot + cardH + (start - sec) / (start - spans[k + 1][1]) * gap;
         }
-        groups.push({ top, members: [k] });
-        bottom = top + cardH;
-      });
-      return groups;
+      }
+      return spans.length ? (spans.length - 1) * slot + cardH : 0;
+    }
+
+    // Inverso: posição na fila -> horário (null sem cards)
+    function listTime(spans, off, cardH, gap) {
+      if (!spans.length) return null;
+      const slot = cardH + gap;
+      const k = Math.min(Math.max(Math.floor(off / slot), 0), spans.length - 1);
+      const within = off - k * slot;
+      const [start, end] = spans[k];
+      if (within <= 0) return end;
+      if (within <= cardH) return end - within / cardH * (end - start);
+      if (k + 1 >= spans.length) return start;
+      return start - (within - cardH) / gap * (start - spans[k + 1][1]);
+    }
+
+    // Fila parada com o cursor na folga entre dois cards: encosta no mais próximo
+    // (base do de cima = início do evento; topo do de baixo = fim do evento)
+    function listSnap(count, off, cardH, gap) {
+      const slot = cardH + gap;
+      const k = Math.floor(off / slot), within = off - k * slot;
+      if (k < 0 || k + 1 >= count || within <= cardH) return off;
+      return within - cardH < gap / 2 ? k * slot + cardH : (k + 1) * slot;
     }
 
     // Posição vertical de um horário dentro do .tl-day (recente em cima)
@@ -1221,10 +1252,16 @@
       tl.cursorTime.textContent = fmtClock(tl.cursorSec);
     }
 
-    // Leva o horário até o cursor (rolagem do código: não dispara seleção)
+    function tlListOffset(sec) {
+      return listOffset(tl.cardSpans, sec, CARD_H, CARD_GAP);
+    }
+
+    // Leva o horário até o cursor nas duas colunas (rolagem do código: não
+    // dispara seleção)
     function tlScrollTo(sec) {
       tlSetCursor(sec);
       tl.el.scrollTop = tlY(tl.cursorSec);
+      tl.cards.scrollTop = tlListOffset(tl.cursorSec);
     }
 
     // A timeline ocupa o que sobra da tela abaixo dela (a página em si não rola).
@@ -1237,20 +1274,21 @@
       const h = Math.max(Math.floor(window.innerHeight - top - padBottom), 240);
       const offset = Math.round(h * TL_CURSOR_AT);
       const moved = offset !== tl.cursorOffset;
-      tl.el.style.height = h + 'px';
+      tl.el.style.height = tl.cards.style.height = h + 'px';
       tl.cursorOffset = offset;
       tl.cursor.style.top = offset + 'px';
-      tl.day.style.top = offset + 'px';
+      tl.day.style.top = tl.list.style.top = offset + 'px';
       tl.day.style.height = DAY_SEC * tl.pxPerSec + 'px';
       tlSizeInner();
-      if ((force || moved) && !tl.touching && !tl.userScrolling) tl.el.scrollTop = tlY(tl.cursorSec);
+      if ((force || moved) && !tl.touching && !tl.userScrolling) tlScrollTo(tl.cursorSec);
     }
 
-    // Régua + folga para o cursor alcançar as pontas (e os cards empurrados)
+    // Régua e fila + folga de uma altura visível, para o cursor alcançar as pontas
     function tlSizeInner() {
       const h = tl.el.clientHeight;
-      tl.inner.style.height = Math.max(DAY_SEC * tl.pxPerSec + h,
-        tl.cursorOffset + tl.cardsBottom + CARD_GAP) + 'px';
+      tl.inner.style.height = DAY_SEC * tl.pxPerSec + h + 'px';
+      const n = tl.cardSpans.length;
+      tl.cardsInner.style.height = (n ? n * (CARD_H + CARD_GAP) - CARD_GAP : 0) + h + 'px';
     }
 
     // Desenha horas, blocos de gravação e o marcador de agora
@@ -1277,7 +1315,6 @@
         track.appendChild(b);
       }
       frag.appendChild(track);
-      tlRenderCards(frag);
       if (tl.date === localDateStr(new Date())) {
         const now = document.createElement('div');
         now.className = 'tl-now';
@@ -1285,39 +1322,34 @@
         frag.appendChild(now);
       }
       tl.day.replaceChildren(frag);
+      tlRenderCards();
       tlSizeInner();
       tlUpdateNow();
+      // a fila mudou: realinha com o cursor (se o usuário não está rolando)
+      if (!tl.touching && !tl.userScrolling) tl.cards.scrollTop = tlListOffset(tl.cursorSec);
     }
 
-    // Cards de evento no horário de cada um; eventos próximos dividem um card
-    // (foto do mais recente + "+N"). Com mais zoom, os grupos se separam.
-    function tlRenderCards(frag) {
+    // Fila de cards, do evento mais recente para o mais antigo
+    function tlRenderCards() {
       const spans = tl.events.map(recSpan);
       const order = tl.events.map((ev, i) => i).filter(i => spans[i]).reverse();
-      const groups = groupCards(order.map(i => tlY(spans[i][0])), CARD_H, CARD_GAP);
-      tl.cardOf = [];
-      tl.cardsBottom = 0;
+      tl.cardSpans = order.map(i => spans[i]);
+      tl.cardEls = [];
       tl.playingEvent = -1;
-      for (const g of groups) {
-        const i = order[g.members[0]];
-        const card = eventCard(tl.events[i], i, spans[i], g.top, g.members.length - 1);
-        g.members.forEach(k => { tl.cardOf[order[k]] = card; });
+      const frag = document.createDocumentFragment();
+      order.forEach((i, k) => {
+        const card = eventCard(tl.events[i], i, spans[i], k * (CARD_H + CARD_GAP));
+        tl.cardEls[i] = card;
         frag.appendChild(card);
-        tl.cardsBottom = g.top + CARD_H;
-      }
+      });
+      tl.list.replaceChildren(frag);
     }
 
-    function eventCard(ev, i, span, top, more) {
+    function eventCard(ev, i, span, top) {
       const card = document.createElement('div');
       card.className = 'event-card';
       card.dataset.i = i;
       card.style.top = top + 'px';
-      if (more) {
-        const badge = document.createElement('span');
-        badge.className = 'ev-more';
-        badge.textContent = '+' + more;
-        card.appendChild(badge);
-      }
       const thumb = document.createElement('div');
       thumb.className = 'ev-thumb';
       const noPhoto = () => { thumb.classList.add('no-photo'); thumb.textContent = '🎞'; };
@@ -1338,7 +1370,7 @@
       const dur = document.createElement('span');
       dur.textContent = fmtDur(span[1] - span[0]);
       info.append(time, dur);
-      card.prepend(thumb, info);
+      card.append(thumb, info);
       return card;
     }
 
@@ -1351,8 +1383,8 @@
       });
       if (i === tl.playingEvent) return;
       tl.playingEvent = i;
-      tl.day.querySelectorAll('.event-card.playing').forEach(c => c.classList.remove('playing'));
-      const card = i >= 0 && tl.cardOf[i];
+      tl.list.querySelectorAll('.event-card.playing').forEach(c => c.classList.remove('playing'));
+      const card = i >= 0 && tl.cardEls[i];
       if (card) card.classList.add('playing');
     }
 
@@ -1444,19 +1476,38 @@
       tl.userScrolling = false;
       if (!tl.moved) return;
       tl.moved = false;
+      if (tl.master === 'cards') {
+        const off = listSnap(tl.cardSpans.length, tl.cards.scrollTop, CARD_H, CARD_GAP);
+        const sec = listTime(tl.cardSpans, off, CARD_H, CARD_GAP);
+        if (sec !== null) tlScrollTo(sec);
+      }
       tlPlayAt(tl.cursorSec);
     }
 
-    tl.el.addEventListener('scroll', () => {
-      if (!tl.userScrolling) return;  // rolagem do código
-      tlSetCursor(DAY_SEC - tl.el.scrollTop / tl.pxPerSec);
+    // Rolagem do usuário numa coluna: a outra acompanha pelo horário do cursor.
+    // A rolagem que o código faz na outra coluna cai aqui e é ignorada.
+    function tlOnScroll(src) {
+      if (!tl.userScrolling || tl.master !== src) return;
+      if (src === 'ruler') {
+        tlSetCursor(DAY_SEC - tl.el.scrollTop / tl.pxPerSec);
+        tl.cards.scrollTop = tlListOffset(tl.cursorSec);
+      } else {
+        const sec = listTime(tl.cardSpans, tl.cards.scrollTop, CARD_H, CARD_GAP);
+        if (sec === null) return;
+        tlSetCursor(sec);
+        tl.el.scrollTop = tlY(tl.cursorSec);
+      }
       tl.moved = true;
       tlSettleLater();
-    }, { passive: true });
+    }
 
-    tl.el.addEventListener('touchstart', () => { tl.touching = tl.userScrolling = true; }, { passive: true });
-    tl.el.addEventListener('mousedown', () => { tl.touching = tl.userScrolling = true; });
-    tl.el.addEventListener('wheel', () => { tl.userScrolling = true; tlSettleLater(); }, { passive: true });
+    [[tl.el, 'ruler'], [tl.cards, 'cards']].forEach(([el, src]) => {
+      const grab = () => { tl.touching = tl.userScrolling = true; tl.master = src; };
+      el.addEventListener('scroll', () => tlOnScroll(src), { passive: true });
+      el.addEventListener('touchstart', grab, { passive: true });
+      el.addEventListener('mousedown', grab);
+      el.addEventListener('wheel', () => { tl.userScrolling = true; tl.master = src; tlSettleLater(); }, { passive: true });
+    });
     function tlRelease(e) {
       if (!tl.touching || (e.touches && e.touches.length)) return;
       tl.touching = false;
@@ -1466,21 +1517,24 @@
     window.addEventListener('touchcancel', tlRelease);
     window.addEventListener('mouseup', tlRelease);
 
-    // Toque sem rolar: num card, toca o evento desde o início; num ponto da
-    // régua, leva aquele horário ao cursor e toca
+    // Toque num card (sem rolar): toca o evento desde o início
+    tl.cards.addEventListener('click', (e) => {
+      const card = e.target.closest('.event-card');
+      if (tl.moved || !card) return;
+      clearTimeout(tl.settleTimer);
+      tl.userScrolling = false;
+      const ev = tl.events[+card.dataset.i];
+      const span = ev && recSpan(ev);
+      if (!span) return;
+      tlScrollTo(span[0]);
+      streamPlay(ev.start);
+    });
+
+    // Toque num ponto da régua (sem rolar): leva aquele horário ao cursor e toca
     tl.el.addEventListener('click', (e) => {
       if (tl.moved) return;
       clearTimeout(tl.settleTimer);
       tl.userScrolling = false;
-      const card = e.target.closest('.event-card');
-      if (card) {
-        const ev = tl.events[+card.dataset.i];
-        const span = ev && recSpan(ev);
-        if (!span) return;
-        tlScrollTo(span[0]);
-        streamPlay(ev.start);
-        return;
-      }
       const rect = tl.el.getBoundingClientRect();
       const y = tl.el.scrollTop + (e.clientY - rect.top) - tl.cursorOffset;
       tlScrollTo(DAY_SEC - y / tl.pxPerSec);
@@ -1508,7 +1562,7 @@
 
     tl.date = localDateStr(new Date());
     tl.dateInput.value = tl.dateInput.max = tl.date;
-    tl.el.dataset.lens = selectedLens;  // recorte das fotos dos cards
+    tl.cards.dataset.lens = selectedLens;  // recorte das fotos dos cards
     tl.dayNext.disabled = true;
     tlSetCursor(nowSecOfDay());
   </script>

@@ -124,26 +124,54 @@ def test_event_duration_uses_icsee_format(auth_client):
     assert durs == ["0'54\"", "3'08\"", "0'00\"", "60'00\""]
 
 
-@needs_node
-def test_close_events_share_one_card_at_the_most_recent_event(auth_client):
-    html = index_html(auth_client)
-
-    # centros (px) dos eventos, do mais recente (em cima) para o mais antigo
-    groups = run_js(html, ["groupCards"], "groupCards([100, 120, 170, 400], 72, 8)")
-
-    # o card fica centrado no evento mais recente do grupo, nunca empurrado;
-    # os que encostariam nele (topo < fundo + 8) entram no mesmo card
-    assert groups == [{"top": 64, "members": [0, 1, 2]}, {"top": 364, "members": [3]}]
+# Fila de cards sincronizada com a régua (como no iCSee): cards de 72 px com
+# 8 px de folga, do mais recente (em cima) para o mais antigo. Dentro do card,
+# topo = fim do evento e base = início; a folga entre cards = tempo sem eventos.
+SPANS = "[[1000, 1100], [500, 600]]"  # [início, fim] em s, mais recente primeiro
 
 
 @needs_node
-def test_events_that_fit_get_their_own_card(auth_client):
+def test_card_list_offset_follows_the_time_inside_the_event(auth_client):
     html = index_html(auth_client)
 
-    groups = run_js(html, ["groupCards"], "groupCards([100, 190, 280], 72, 8)")
+    def offset(sec):
+        return run_js(html, ["listOffset"], f"listOffset({SPANS}, {sec}, 72, 8)")
 
-    assert [g["members"] for g in groups] == [[0], [1], [2]]
-    assert [g["top"] for g in groups] == [64, 154, 244]
+    assert offset(1100) == 0        # fim do evento mais recente: topo do 1º card
+    assert offset(1050) == 36       # meio do evento: meio do card
+    assert offset(1000) == 72       # início: base do 1º card
+    assert offset(800) == 76        # entre eventos: dentro da folga de 8 px
+    assert offset(600) == 80        # fim do 2º evento: topo do 2º card
+    assert offset(500) == 152       # início do 2º: base do 2º card
+    assert offset(2000) == 0        # depois do último evento: preso no 1º card
+    assert offset(10) == 152        # antes do 1º evento do dia: preso no último
+
+
+@needs_node
+def test_card_list_position_maps_back_to_time(auth_client):
+    html = index_html(auth_client)
+
+    def time(off):
+        return run_js(html, ["listTime"], f"listTime({SPANS}, {off}, 72, 8)")
+
+    assert time(36) == 1050
+    assert time(76) == 800
+    assert time(116) == 550
+    assert time(0) == 1100
+    assert time(500) == 500         # além do fim da fila: início do último
+
+
+@needs_node
+def test_card_list_stopped_between_cards_snaps_to_the_nearest(auth_client):
+    html = index_html(auth_client)
+
+    def snap(off, count=2):
+        return run_js(html, ["listSnap"], f"listSnap({count}, {off}, 72, 8)")
+
+    assert snap(36) == 36           # em cima de um card: fica
+    assert snap(74) == 72           # folga, mais perto do de cima: base dele (início)
+    assert snap(78) == 80           # folga, mais perto do de baixo: topo dele (fim)
+    assert snap(100, count=1) == 100  # depois do último card: nada a encostar
 
 
 @needs_node
