@@ -242,61 +242,104 @@
 
     .dot.live { background: #22c55e; box-shadow: 0 0 6px #22c55e88; }
 
-    /* Recordings panel */
-    .rec-toolbar {
+    /* Aba Gravações: dia (‹ Hoje ›) + timeline vertical do dia */
+    #panel-recordings.active { gap: 8px; }
+    .day-bar {
       display: flex;
-      gap: 10px;
+      gap: 8px;
       align-items: center;
       width: 100%;
     }
-
-    .rec-toolbar input[type="date"] {
+    .day-bar button { min-width: 40px; min-height: 36px; padding: 4px 10px; font-size: 1.1rem; }
+    .day-label { font-size: 1rem; font-weight: 600; min-width: 6.5em; text-align: center; }
+    .day-bar input[type="date"] {
+      margin-left: auto;
       background: #1a1a1a;
       border: 1px solid #333;
       color: #eee;
-      padding: 7px 12px;
+      padding: 6px 10px;
       border-radius: 6px;
       font-size: 0.85rem;
+      color-scheme: dark;
     }
 
-    .rec-list {
-      width: 100%;
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-    }
-
-    .rec-item {
-      background: #161616;
-      border: 1px solid #222;
+    /* O tempo cresce para cima (recente em cima). O cursor fica parado; a régua
+       rola por baixo dele. */
+    .tl-wrap { position: relative; width: 100%; }
+    .timeline {
+      height: 300px;  /* layoutTimeline() ajusta para preencher a tela */
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      background: #111;
       border-radius: 8px;
-      padding: 12px 16px;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 12px;
+      user-select: none;
+      -webkit-user-select: none;
     }
-
-    .rec-time {
-      font-size: 0.85rem;
-      color: #ccc;
+    .tl-inner { position: relative; }
+    .tl-day { position: absolute; left: 0; right: 0; }
+    .tl-hour {
+      position: absolute;
+      left: 0;
+      right: 0;
+      height: 0;
+      border-top: 1px solid #1d1d1d;
     }
-
-    .rec-time span { color: #666; font-size: 0.75rem; margin-left: 8px; }
-
-    .rec-actions { display: flex; gap: 8px; flex-shrink: 0; }
-
-    .rec-actions button {
-      padding: 6px 14px;
+    .tl-hour span {
+      position: absolute;
+      left: 8px;
+      transform: translateY(-50%);
+      font-size: 0.75rem;
+      color: #777;
+      font-variant-numeric: tabular-nums;
+      background: #111;
+      padding: 0 2px;
+    }
+    .tl-track {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 86px;
+      width: 14px;
+      background: #1a1a1a;
+    }
+    .tl-block { position: absolute; left: 0; right: 0; min-height: 1px; background: #9fd8d2; }
+    .tl-block.ev { background: #14b8a6; }
+    .tl-now { position: absolute; left: 80px; right: 0; height: 0; border-top: 1px dashed #f87171; }
+    .tl-cursor {
+      position: absolute;
+      left: 0;
+      width: 108px;  /* do horário até depois da faixa */
+      height: 0;
+      border-top: 2px solid #14b8a6;
+      pointer-events: none;
+      z-index: 3;
+    }
+    .tl-cursor span {
+      position: absolute;
+      left: 4px;
+      transform: translateY(-50%);
+      margin-top: -1px;
+      background: #14b8a6;
+      color: #fff;
       font-size: 0.8rem;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      padding: 3px 8px;
+      border-radius: 6px;
     }
-
-    .rec-empty {
+    .tl-msg {
+      position: absolute;
+      left: 108px;
+      right: 8px;
+      top: 50%;
+      transform: translateY(-50%);
       text-align: center;
-      color: #444;
-      padding: 40px 0;
+      color: #666;
       font-size: 0.9rem;
+      pointer-events: none;
+      z-index: 2;
     }
+    .tl-msg:empty { display: none; }
 
     /* Controles próprios do player (o nativo confunde com o tempo = segundo do dia) */
     .pb-clock {
@@ -403,21 +446,30 @@
 
   <!-- Recordings panel -->
   <div class="panel" id="panel-recordings">
-    <div class="rec-toolbar">
+    <div class="day-bar">
+      <button id="day-prev" title="Dia anterior">‹</button>
+      <span class="day-label" id="day-label">Hoje</span>
+      <button id="day-next" title="Dia seguinte">›</button>
       <input type="date" id="rec-date" />
-      <button onclick="loadRecordings()">Buscar</button>
     </div>
 
-    <div class="rec-list" id="rec-list">
-      <div class="rec-empty">Selecione uma data e clique em Buscar.</div>
+    <!-- Timeline do dia: rolar e soltar (ou tocar num ponto) toca daquele horário -->
+    <div class="tl-wrap">
+      <div class="timeline" id="timeline">
+        <div class="tl-inner" id="tl-inner">
+          <div class="tl-day" id="tl-day"></div>
+        </div>
+      </div>
+      <div class="tl-cursor" id="tl-cursor"><span id="tl-cursor-time">--:--:--</span></div>
+      <div class="tl-msg" id="tl-msg"></div>
     </div>
-
   </div>
 
   <script>
     // ── Tab switching ──────────────────────────────
     let currentTab = 'live';
     function switchTab(name) {
+      const prev = currentTab;
       document.querySelectorAll('.tab').forEach((t, i) => {
         t.classList.toggle('active', ['live','recordings'][i] === name);
       });
@@ -427,6 +479,7 @@
       if (name === 'live') setPlayerMode('live');
       updateLive();
       layoutLive();
+      if (name === 'recordings' && prev !== 'recordings') tlOpen();
     }
 
     // Modo do player: 'live' (MJPEG nas <img>) ou 'rec' (gravação MSE nos canvas)
@@ -517,6 +570,7 @@
         c.classList.toggle('hidden-lens', layout === 'single' && c.dataset.cam !== selectedLens));
       lensToggle.hidden = layout !== 'single';
       if (playerMode === 'rec') drawRecFrame();
+      if (currentTab === 'recordings') layoutTimeline();
     }
     // No celular/tablet a barra do navegador muda a altura útil depois do load
     window.addEventListener('resize', layoutLive);
@@ -641,62 +695,6 @@
         cam.querySelector('.rec-feed').style.transform = t;
       });
     });
-
-    // ── Recordings ────────────────────────────────
-    let currentRecordings = [];
-    const recDateInput = document.getElementById('rec-date');
-    recDateInput.value = new Date().toISOString().slice(0,10);
-
-    async function loadRecordings() {
-      const date = recDateInput.value;
-      const list = document.getElementById('rec-list');
-      list.innerHTML = '<div class="rec-empty">Buscando...</div>';
-
-      try {
-        const resp = await fetch('/api/recordings?date=' + date);
-        const data = await resp.json();
-
-        if (data.error) {
-          list.innerHTML = `<div class="rec-empty">Erro: ${data.error}</div>`;
-          return;
-        }
-
-        if (!data.recordings.length) {
-          list.innerHTML = '<div class="rec-empty">Nenhuma gravação encontrada nesta data.</div>';
-          return;
-        }
-
-        currentRecordings = data.recordings;
-        list.innerHTML = data.recordings.map((r, i) => {
-          const start = r.start || '—';
-          const end   = r.end   || '—';
-          const dur   = duration(r.start, r.end);
-          return `
-            <div class="rec-item">
-              <div class="rec-time">
-                ${start} → ${end}
-                <span>${dur}</span>
-              </div>
-              <div class="rec-actions">
-                <button onclick="playRecording(${i})">▶ Reproduzir</button>
-              </div>
-            </div>`;
-        }).join('');
-      } catch (e) {
-        list.innerHTML = '<div class="rec-empty">Erro ao conectar com a câmera.</div>';
-      }
-    }
-
-    function duration(start, end) {
-      try {
-        const s = new Date(start.replace(' ', 'T'));
-        const e = new Date(end.replace(' ', 'T'));
-        const secs = Math.round((e - s) / 1000);
-        const m = Math.floor(secs / 60);
-        const s2 = secs % 60;
-        return `${m}m ${s2}s`;
-      } catch { return ''; }
-    }
 
     // ── Player de gravações (MSE) ─────────────────
     // O servidor manda o HEVC da câmera reempacotado em MP4 fragmentado, sem
@@ -932,12 +930,259 @@
       drawRaf = requestAnimationFrame(drawLoop);
     }
 
-    function playRecording(i) {
-      const r = currentRecordings[i];
-      if (!r) return;
-      streamPlay(r.start);
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+    // ── Timeline do dia (aba Gravações) ──────────
+    // Régua vertical com o dia inteiro: o tempo cresce para cima (recente em
+    // cima). O cursor fica parado a 30% da altura visível e a régua rola por
+    // baixo dele. Rolar e soltar (400 ms parado) ou tocar num ponto toca daquele
+    // horário. Rolagem feita pelo código (carregar o dia, acompanhar a
+    // reprodução) não escolhe nada: só conta a que começa com dedo, mouse ou roda.
+    const DAY_SEC = 86400;
+    const TL_CURSOR_AT = 0.3;  // posição do cursor (fração da altura visível)
+    const TL_SETTLE_MS = 400;  // rolagem parada por esse tempo = escolher o horário
+    const tl = {
+      el: document.getElementById('timeline'),
+      inner: document.getElementById('tl-inner'),
+      day: document.getElementById('tl-day'),
+      cursor: document.getElementById('tl-cursor'),
+      cursorTime: document.getElementById('tl-cursor-time'),
+      msg: document.getElementById('tl-msg'),
+      dateInput: document.getElementById('rec-date'),
+      dayLabel: document.getElementById('day-label'),
+      dayNext: document.getElementById('day-next'),
+      pxPerSec: 180 / 3600,  // 180 px por hora
+      cursorOffset: 0,       // px do topo visível da timeline até o cursor
+      date: null,            // dia mostrado ("YYYY-MM-DD")
+      loaded: false,         // o dia mostrado já veio da câmera
+      recordings: [],
+      events: [],            // eventos de movimento (cards, T-010)
+      load: 0,               // incrementa a cada carga; respostas velhas são ignoradas
+      cursorSec: 0,          // horário sob o cursor (segundo do dia)
+      touching: false,       // dedo (ou botão do mouse) na timeline
+      userScrolling: false,  // a rolagem atual veio do usuário
+      moved: false,          // o usuário rolou desde a última escolha
+      settleTimer: 0,
+    };
+
+    // "YYYY-MM-DD" no fuso local (toISOString é UTC: à noite daria o dia seguinte)
+    function localDateStr(d) {
+      return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0')
+        + '-' + String(d.getDate()).padStart(2, '0');
     }
+
+    function shiftDate(dateStr, days) {
+      const [y, m, d] = dateStr.split('-').map(Number);
+      return localDateStr(new Date(y, m - 1, d + days));
+    }
+
+    function dayLabel(dateStr) {
+      const today = localDateStr(new Date());
+      if (dateStr === today) return 'Hoje';
+      if (dateStr === shiftDate(today, -1)) return 'Ontem';
+      const [y, m, d] = dateStr.split('-');
+      return d + '/' + m + '/' + y;
+    }
+
+    function nowSecOfDay() {
+      const d = new Date();
+      return d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds();
+    }
+
+    // Posição vertical de um horário dentro do .tl-day (recente em cima)
+    function tlY(sec) {
+      return (DAY_SEC - sec) * tl.pxPerSec;
+    }
+
+    // [início, fim] da gravação em segundos do dia mostrado (cortada na meia-noite)
+    function recSpan(r) {
+      if (!r.start || !r.end) return null;
+      const s = r.start.slice(0, 10) < tl.date ? 0 : secOfDay(r.start);
+      const e = r.end.slice(0, 10) > tl.date ? DAY_SEC : secOfDay(r.end);
+      return e > s ? [s, e] : null;
+    }
+
+    function tlSetCursor(sec) {
+      tl.cursorSec = Math.min(Math.max(Math.floor(sec), 0), DAY_SEC - 1);
+      tl.cursorTime.textContent = fmtClock(tl.cursorSec);
+    }
+
+    // Leva o horário até o cursor (rolagem do código: não dispara seleção)
+    function tlScrollTo(sec) {
+      tlSetCursor(sec);
+      tl.el.scrollTop = tlY(tl.cursorSec);
+    }
+
+    // A timeline ocupa o que sobra da tela abaixo dela (a página em si não rola).
+    // Folga de uma altura visível na régua para 00:00 e 23:59 chegarem ao cursor.
+    function layoutTimeline() {
+      const top = tl.el.getBoundingClientRect().top + window.scrollY;
+      const padBottom = parseFloat(getComputedStyle(document.body).paddingBottom) || 0;
+      const h = Math.max(Math.floor(window.innerHeight - top - padBottom), 240);
+      tl.el.style.height = h + 'px';
+      tl.cursorOffset = Math.round(h * TL_CURSOR_AT);
+      tl.cursor.style.top = tl.cursorOffset + 'px';
+      tl.day.style.top = tl.cursorOffset + 'px';
+      tl.day.style.height = DAY_SEC * tl.pxPerSec + 'px';
+      tl.inner.style.height = DAY_SEC * tl.pxPerSec + h + 'px';
+      if (!tl.touching && !tl.userScrolling) tl.el.scrollTop = tlY(tl.cursorSec);
+    }
+
+    // Desenha horas, blocos de gravação e o marcador de agora
+    function tlRender() {
+      const frag = document.createDocumentFragment();
+      for (let h = 0; h < 24; h++) {
+        const line = document.createElement('div');
+        line.className = 'tl-hour';
+        line.style.top = tlY(h * 3600) + 'px';
+        const label = document.createElement('span');
+        label.textContent = String(h).padStart(2, '0') + ':00';
+        line.appendChild(label);
+        frag.appendChild(line);
+      }
+      const track = document.createElement('div');
+      track.className = 'tl-track';
+      for (const r of tl.recordings) {
+        const span = recSpan(r);
+        if (!span) continue;
+        const b = document.createElement('div');
+        b.className = 'tl-block' + (r.type === 'M' || r.type === 'A' ? ' ev' : '');
+        b.style.top = tlY(span[1]) + 'px';
+        b.style.height = (span[1] - span[0]) * tl.pxPerSec + 'px';
+        track.appendChild(b);
+      }
+      frag.appendChild(track);
+      if (tl.date === localDateStr(new Date())) {
+        const now = document.createElement('div');
+        now.className = 'tl-now';
+        now.id = 'tl-now';
+        frag.appendChild(now);
+      }
+      tl.day.replaceChildren(frag);
+      tlUpdateNow();
+    }
+
+    function tlUpdateNow() {
+      const now = document.getElementById('tl-now');
+      if (now) now.style.top = tlY(nowSecOfDay()) + 'px';
+    }
+    setInterval(tlUpdateNow, 30000);
+
+    // Carrega o dia e põe o cursor no fim da gravação mais recente, sem tocar.
+    // Trocar de dia (changed) volta o player para o ao vivo.
+    async function loadDay(date, changed) {
+      const load = ++tl.load;
+      const today = localDateStr(new Date());
+      if (date !== tl.date) {
+        tl.recordings = [];
+        tl.events = [];
+        tl.loaded = false;
+      }
+      tl.date = date;
+      tl.dateInput.value = date;
+      tl.dateInput.max = today;
+      tl.dayLabel.textContent = dayLabel(date);
+      tl.dayNext.disabled = date >= today;
+      if (changed) setPlayerMode('live');
+      clearTimeout(tl.settleTimer);
+      tl.userScrolling = tl.moved = false;
+      if (!tl.loaded) {
+        tlRender();
+        tlScrollTo(date === today ? nowSecOfDay() : DAY_SEC - 1);
+        tl.msg.textContent = 'Carregando...';
+      }
+      let data;
+      try {
+        const resp = await fetch('/api/recordings?date=' + encodeURIComponent(date));
+        data = await resp.json();
+        if (!resp.ok || data.error) throw new Error(data.error || ('HTTP ' + resp.status));
+      } catch (e) {
+        if (load === tl.load) tl.msg.textContent = 'Erro: ' + (e.message || 'falha ao buscar as gravações');
+        return;
+      }
+      if (load !== tl.load) return;
+      tl.recordings = data.recordings || [];
+      tl.events = data.events || [];
+      tl.loaded = true;
+      tlRender();
+      tl.msg.textContent = tl.recordings.length ? '' : 'Nenhuma gravação nesta data';
+      if (playerMode === 'rec' && pb.date === tl.date) return;  // já tocando: a régua acompanha
+      const ends = tl.recordings.map(recSpan).filter(Boolean).map(s => s[1]);
+      if (ends.length) tlScrollTo(Math.max(...ends));
+    }
+
+    // Abrir a aba: carrega o dia na 1ª vez; hoje sempre recarrega (gravações novas)
+    function tlOpen() {
+      layoutTimeline();
+      if (!tl.loaded || tl.date === localDateStr(new Date())) loadDay(tl.date, false);
+    }
+
+    function tlPlayAt(sec) {
+      streamPlay(tl.date + ' ' + fmtClock(sec));
+    }
+
+    function tlSettleLater() {
+      clearTimeout(tl.settleTimer);
+      tl.settleTimer = setTimeout(tlSettle, TL_SETTLE_MS);
+    }
+
+    function tlSettle() {
+      if (tl.touching) return;  // ainda segurando: espera soltar
+      tl.userScrolling = false;
+      if (!tl.moved) return;
+      tl.moved = false;
+      tlPlayAt(tl.cursorSec);
+    }
+
+    tl.el.addEventListener('scroll', () => {
+      if (!tl.userScrolling) return;  // rolagem do código
+      tlSetCursor(DAY_SEC - tl.el.scrollTop / tl.pxPerSec);
+      tl.moved = true;
+      tlSettleLater();
+    }, { passive: true });
+
+    tl.el.addEventListener('touchstart', () => { tl.touching = tl.userScrolling = true; }, { passive: true });
+    tl.el.addEventListener('mousedown', () => { tl.touching = tl.userScrolling = true; });
+    tl.el.addEventListener('wheel', () => { tl.userScrolling = true; tlSettleLater(); }, { passive: true });
+    function tlRelease(e) {
+      if (!tl.touching || (e.touches && e.touches.length)) return;
+      tl.touching = false;
+      tlSettleLater();
+    }
+    window.addEventListener('touchend', tlRelease);
+    window.addEventListener('touchcancel', tlRelease);
+    window.addEventListener('mouseup', tlRelease);
+
+    // Toque num ponto da régua (sem rolar): leva aquele horário ao cursor e toca
+    tl.el.addEventListener('click', (e) => {
+      if (tl.moved || e.target.closest('.event-card')) return;
+      const rect = tl.el.getBoundingClientRect();
+      const y = tl.el.scrollTop + (e.clientY - rect.top) - tl.cursorOffset;
+      clearTimeout(tl.settleTimer);
+      tl.userScrolling = false;
+      tlScrollTo(DAY_SEC - y / tl.pxPerSec);
+      tlPlayAt(tl.cursorSec);
+    });
+
+    // Acompanhar: com a gravação do dia mostrado tocando, a régua anda junto
+    pb.video.addEventListener('timeupdate', () => {
+      if (playerMode !== 'rec' || pb.video.paused || pb.date !== tl.date) return;
+      if (tl.touching || tl.userScrolling) return;
+      tlScrollTo(pb.video.currentTime);
+    });
+
+    document.getElementById('day-prev').addEventListener('click', () => loadDay(shiftDate(tl.date, -1), true));
+    tl.dayNext.addEventListener('click', () => {
+      const next = shiftDate(tl.date, 1);
+      if (next <= localDateStr(new Date())) loadDay(next, true);
+    });
+    tl.dateInput.addEventListener('change', () => {
+      const v = tl.dateInput.value;
+      if (v && v !== tl.date) loadDay(v, true);
+    });
+
+    tl.date = localDateStr(new Date());
+    tl.dateInput.value = tl.dateInput.max = tl.date;
+    tl.dayNext.disabled = true;
+    tlSetCursor(nowSecOfDay());
   </script>
 
 </body>

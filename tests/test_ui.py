@@ -64,3 +64,22 @@ def test_recording_plays_in_the_single_player(auth_client):
     # o <video> MSE mora dentro do player do topo
     player = html[html.index('id="player"'):html.index('class="tabs"')]
     assert 'id="playback-feed"' in player
+
+
+def test_recordings_tab_has_vertical_timeline_instead_of_list(auth_client):
+    html = index_html(auth_client)
+
+    assert 'id="timeline"' in html
+    assert 'id="tl-cursor"' in html
+    assert 'id="day-prev"' in html
+    assert 'id="day-next"' in html
+    assert 'id="rec-date"' in html
+    assert "rec-list" not in html
+    assert "loadRecordings" not in html
+
+
+def test_default_date_is_local_not_utc(auth_client):
+    html = index_html(auth_client)
+
+    # toISOString() é UTC: depois das 21h no Brasil mostraria o dia seguinte
+    assert "toISOString().slice(0,10)" not in html
