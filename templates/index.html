@@ -253,13 +253,26 @@
       overflow: hidden;
     }
 
-    #playback-feed { width: 100%; display: block; }
+    #playback-feed { width: 100%; display: block; background: #000; }
+    .playback-wrapper:fullscreen { display: flex; align-items: center; border-radius: 0; }
+    .playback-wrapper:fullscreen #playback-feed { max-height: 100vh; object-fit: contain; }
 
     .playback-info {
       font-size: 0.8rem;
       color: #555;
       text-align: center;
     }
+
+    /* Controles próprios do player (o nativo confunde com o tempo = segundo do dia) */
+    .pb-bar { display: flex; gap: 10px; align-items: center; justify-content: center; flex-wrap: wrap; }
+    .pb-clock {
+      font-variant-numeric: tabular-nums;
+      font-size: 1rem;
+      color: #ddd;
+      min-width: 5.5em;
+      text-align: center;
+    }
+    .pb-bar button { min-width: 44px; min-height: 40px; }
 
     /* Telas baixas (tablet ou celular deitado): menos cabeçalho, mais vídeo.
        Status vai para a mesma linha dos botões. */
@@ -347,14 +360,19 @@
       <div class="rec-empty">Selecione uma data e clique em Buscar.</div>
     </div>
 
-    <!-- Playback inline -->
+    <!-- Playback inline (MSE: o vídeo chega em streaming de /api/stream) -->
     <div id="playback-section" style="display:none; width:100%; flex-direction:column; gap:8px; align-items:center;">
-      <div class="playback-wrapper">
-        <video id="playback-feed" controls playsinline style="width:100%; display:block;"></video>
-        <div class="overlay" id="playback-overlay">Preparando gravação...</div>
+      <div class="playback-wrapper" id="playback-wrapper">
+        <video id="playback-feed" muted playsinline></video>
+        <div class="overlay" id="playback-overlay">Carregando...</div>
+      </div>
+      <div class="pb-bar">
+        <span class="pb-clock" id="pb-clock">--:--:--</span>
+        <button id="pb-play" onclick="togglePlay()" title="Reproduzir / pausar" disabled>▶</button>
+        <button id="pb-fullscreen" onclick="toggleFullscreen()" title="Tela cheia">⛶</button>
+        <button onclick="stopPlayback()">Fechar</button>
       </div>
       <div class="playback-info" id="playback-info"></div>
-      <button onclick="stopPlayback()">Fechar</button>
     </div>
   </div>
 
@@ -590,34 +608,207 @@
       } catch { return ''; }
     }
 
+    // ── Player de gravações (MSE) ─────────────────
+    // O servidor manda o HEVC da câmera reempacotado em MP4 fragmentado, sem
+    // transcodificar; o Chrome do Android decodifica. Tempo de mídia = segundo do
+    // dia: timestampOffset = segundo do X-Stream-Start, então video.currentTime já é
+    // o horário gravado (cursor da régua, ±30 s e buracos saem disso).
+    const HEVC_CODEC = 'hvc1.1.6.L63';  // spike C-0002, testado no Chrome Android
+    const HEVC_MIME = `video/mp4; codecs="${HEVC_CODEC}"`;
+    const BUFFER_AHEAD_MAX = 90;     // s à frente: para de ler o stream
+    const BUFFER_AHEAD_RESUME = 60;  // s à frente: volta a ler
+    const BUFFER_BEHIND_KEEP = 30;   // s para trás mantidos no buffer
+
+    const pb = {
+      video: document.getElementById('playback-feed'),
+      overlay: document.getElementById('playback-overlay'),
+      session: 0,      // incrementa a cada troca; respostas de sessões velhas são ignoradas
+      abort: null,
+      ms: null,
+      sb: null,
+      date: null,
+      streamStart: null,
+      streamEnd: null,
+    };
+
+    function supportsHevc() {
+      return !!(window.MediaSource && MediaSource.isTypeSupported(HEVC_MIME));
+    }
+
+    // "YYYY-MM-DD HH:MM:SS" -> segundos desde 00:00
+    function secOfDay(ts) {
+      const [h, m, s] = ts.slice(11, 19).split(':').map(Number);
+      return h * 3600 + m * 60 + s;
+    }
+
+    function fmtClock(sec) {
+      sec = Math.max(0, Math.floor(sec));
+      return [Math.floor(sec / 3600), Math.floor(sec / 60) % 60, sec % 60]
+        .map(n => String(n).padStart(2, '0')).join(':');
+    }
+
+    function showPbOverlay(text) {
+      pb.overlay.textContent = text;
+      pb.overlay.classList.remove('hidden');
+    }
+
+    function waitUpdate(sb) {
+      return new Promise((resolve, reject) => {
+        sb.addEventListener('updateend', resolve, { once: true });
+        sb.addEventListener('error', () => reject(new Error('Erro ao decodificar o vídeo')), { once: true });
+      });
+    }
+
+    // Segundos bufferizados à frente da posição atual
+    function bufferedAhead() {
+      const v = pb.video, b = v.buffered;
+      for (let i = 0; i < b.length; i++) {
+        if (v.currentTime >= b.start(i) - 0.5 && v.currentTime <= b.end(i)) return b.end(i) - v.currentTime;
+      }
+      return 0;
+    }
+
+    async function trimBehind(keep) {
+      const sb = pb.sb;
+      if (!sb || sb.updating || !sb.buffered.length) return;
+      const from = sb.buffered.start(0), to = pb.video.currentTime - keep;
+      if (to - from > 1) {
+        sb.remove(from, to);
+        await waitUpdate(sb);
+      }
+    }
+
+    async function appendChunk(chunk) {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          pb.sb.appendBuffer(chunk);
+          await waitUpdate(pb.sb);
+          return;
+        } catch (e) {
+          if (e.name !== 'QuotaExceededError' || attempt >= 3) throw e;
+          await trimBehind(5);  // buffer cheio: libera o que já passou e tenta de novo
+        }
+      }
+    }
+
+    // Backpressure: espera o buffer à frente baixar (o servidor segura o resto)
+    function waitForRoom(session) {
+      return new Promise(resolve => {
+        const check = () => {
+          if (session !== pb.session || bufferedAhead() < BUFFER_AHEAD_RESUME) {
+            pb.video.removeEventListener('timeupdate', check);
+            resolve();
+          }
+        };
+        pb.video.addEventListener('timeupdate', check);
+        check();
+      });
+    }
+
+    function stopStream() {
+      pb.session++;
+      if (pb.abort) { pb.abort.abort(); pb.abort = null; }
+      pb.ms = null;
+      pb.sb = null;
+      pb.streamStart = pb.streamEnd = null;
+      pb.video.pause();
+      pb.video.removeAttribute('src');
+      pb.video.load();
+      document.getElementById('pb-play').disabled = true;
+    }
+
+    // Lê um /api/stream e anexa no SourceBuffer. Devolve false se a sessão mudou.
+    async function fetchInto(session, startTs) {
+      const ctrl = new AbortController();
+      pb.abort = ctrl;
+      const resp = await fetch('/api/stream?start=' + encodeURIComponent(startTs), { signal: ctrl.signal });
+      if (session !== pb.session) return false;
+      if (!resp.ok) throw new Error((await resp.text()) || ('HTTP ' + resp.status));
+      pb.streamStart = resp.headers.get('X-Stream-Start');
+      pb.streamEnd = resp.headers.get('X-Stream-End');
+      pb.sb.timestampOffset = secOfDay(pb.streamStart);
+      const reader = resp.body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (session !== pb.session) { reader.cancel().catch(() => {}); return false; }
+        if (done) return true;
+        await appendChunk(value);
+        if (session !== pb.session) return false;
+        if (pb.video.paused && pb.video.readyState < 2 && pb.video.buffered.length) {
+          // Primeiro pedaço tocável: vai para o início dele e toca
+          pb.video.currentTime = pb.video.buffered.start(0);
+          pb.video.play().catch(() => {});
+        }
+        if (pb.sb.buffered.length && pb.video.currentTime - pb.sb.buffered.start(0) > BUFFER_BEHIND_KEEP + 10) {
+          await trimBehind(BUFFER_BEHIND_KEEP);
+        }
+        if (bufferedAhead() > BUFFER_AHEAD_MAX) await waitForRoom(session);
+      }
+    }
+
+    // Toca a gravação a partir de startTs ("YYYY-MM-DD HH:MM:SS")
+    async function streamPlay(startTs) {
+      stopStream();
+      const session = pb.session;
+      pb.date = startTs.slice(0, 10);
+      if (!supportsHevc()) {
+        showPbOverlay('Este navegador não reproduz HEVC. Use Chrome no Android ou baixe o trecho.');
+        return;
+      }
+      showPbOverlay('Carregando...');
+      const ms = new MediaSource();
+      pb.ms = ms;
+      pb.video.src = URL.createObjectURL(ms);
+      await new Promise(resolve => ms.addEventListener('sourceopen', resolve, { once: true }));
+      if (session !== pb.session) return;
+      URL.revokeObjectURL(pb.video.src);
+      pb.sb = ms.addSourceBuffer(HEVC_MIME);
+      try {
+        if (await fetchInto(session, startTs) && ms.readyState === 'open') ms.endOfStream();
+      } catch (e) {
+        if (e.name === 'AbortError' || session !== pb.session) return;
+        showPbOverlay('Erro: ' + e.message);
+      }
+    }
+
+    function togglePlay() {
+      if (pb.video.paused) pb.video.play().catch(() => {});
+      else pb.video.pause();
+    }
+
+    function toggleFullscreen() {
+      const wrap = document.getElementById('playback-wrapper');
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+      else (wrap.requestFullscreen || wrap.webkitRequestFullscreen).call(wrap);
+    }
+
+    function updatePlayButton() {
+      const btn = document.getElementById('pb-play');
+      btn.disabled = !pb.ms;
+      btn.textContent = pb.video.paused ? '▶' : '❚❚';
+    }
+
+    pb.video.addEventListener('playing', () => pb.overlay.classList.add('hidden'));
+    pb.video.addEventListener('play', updatePlayButton);
+    pb.video.addEventListener('pause', updatePlayButton);
+    pb.video.addEventListener('timeupdate', () => {
+      if (pb.ms) document.getElementById('pb-clock').textContent = fmtClock(pb.video.currentTime);
+    });
+
     function playRecording(i) {
       const r = currentRecordings[i];
       if (!r) return;
       const section = document.getElementById('playback-section');
-      const pbFeed  = document.getElementById('playback-feed');
-      const pbInfo  = document.getElementById('playback-info');
-      const overlay = document.getElementById('playback-overlay');
-
       section.style.display = 'flex';
-      pbInfo.textContent = `${r.start} → ${r.end}`;
-      overlay.classList.remove('hidden');
-      overlay.textContent = 'Preparando gravação (baixando + convertendo, ~1-2 min)...';
-
-      pbFeed.src = '/playback?filename=' + encodeURIComponent(r.filename)
-                 + '&start=' + encodeURIComponent(r.start)
-                 + '&end=' + encodeURIComponent(r.end);
-      pbFeed.onloadeddata = () => { overlay.classList.add('hidden'); pbFeed.play().catch(()=>{}); };
-      pbFeed.onerror = () => { overlay.classList.remove('hidden'); overlay.textContent = 'Erro ao preparar a gravação.'; };
+      document.getElementById('playback-info').textContent = `${r.start} → ${r.end}`;
+      document.getElementById('pb-clock').textContent = r.start.slice(11, 19);
+      streamPlay(r.start);
       section.scrollIntoView({ behavior: 'smooth' });
     }
 
     function stopPlayback() {
-      const section = document.getElementById('playback-section');
-      const pbFeed = document.getElementById('playback-feed');
-      pbFeed.pause();
-      pbFeed.removeAttribute('src');
-      pbFeed.load();
-      section.style.display = 'none';
+      stopStream();
+      document.getElementById('playback-section').style.display = 'none';
     }
   </script>
 
