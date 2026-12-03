@@ -15,7 +15,7 @@ No cam-app, antes desta mudança:
 
 - **Player único fixo no topo da página** (sticky):
   - Mostra o **ao vivo por padrão**. Escolher um horário na timeline troca para a **gravação no mesmo lugar**, e o botão **"● Ao vivo"** volta.
-  - **Uma lente por vez** em tela estreita (celular em pé): faixa 16:9 com botão **"⇅ lente"** para alternar entre a lente de cima e a de baixo. Em tela larga, as duas lentes lado a lado, como já é hoje. Tocar no vídeo abre em tela cheia.
+  - **Aba "Ao vivo": as duas lentes**, empilhadas no celular em pé e lado a lado em tela larga, como antes. **Aba "Gravações": uma lente por vez** (faixa 16:9 com botão **"⇅ lente"**), no ao vivo e na gravação, para sobrar espaço para a timeline. Em tela larga, lado a lado nas duas abas. Tocar no vídeo abre aquela lente em tela cheia. *(Ajuste pedido pelo usuário depois do T-006: o ao vivo mantém as 2 câmeras.)*
   - Ao vivo e gravação usam o **mesmo layout**: a gravação (um quadro com as duas lentes empilhadas) é desenhada em `<canvas>` por lente, igual às `<img>` do ao vivo. Zoom digital, troca de lente e ampliar funcionam nos dois.
 - **Barra de ações** logo abaixo do player:
   - Ao vivo: 📷 snapshot e SD/HD.
@@ -125,7 +125,7 @@ DEPLOY_HOST=192.168.68.115 ./deploy.sh
 
 ## Interface
 
-Celular em pé:
+Celular em pé, aba "Gravações" (na aba "Ao vivo" o player mostra as duas lentes empilhadas):
 
 ```
 ┌──────────────────────────────┐ ← sticky (fica no topo ao rolar)
@@ -253,7 +253,7 @@ def group_events(recordings, pictures, gap=2):
 ## Success Criteria
 
 1. Player único fixo no topo: ao vivo por padrão; escolher um horário toca a gravação no mesmo lugar; "● Ao vivo" volta.
-2. No celular em pé, uma lente por vez com "⇅ lente". Em tela larga, lado a lado. Tocar abre em tela cheia. Ao vivo e gravação com o mesmo layout.
+2. Aba "Ao vivo": as duas lentes (empilhadas no celular em pé, lado a lado em tela larga). Aba "Gravações": uma lente por vez com "⇅ lente" no celular em pé. Tocar abre a lente em tela cheia. Ao vivo e gravação com o mesmo layout.
 3. Aba "Gravações" com timeline vertical do dia (mais recente em cima), faixa contínua e eventos em cores diferentes, cursor fixo com horário. A lista de segmentos não aparece mais.
 4. Cards de evento com a foto da câmera recortada na lente do player, hora de início e duração. Tocar no card toca o evento.
 5. No Chrome do Android, escolher um horário (card, toque na régua ou fim da rolagem) começa a reprodução em **≤ 5 s**, a partir de um quadro no máximo 5 s antes do horário escolhido.

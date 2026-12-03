@@ -464,15 +464,20 @@
       feeds.forEach(f => { f.src = url; });
     }
 
-    // ── Layout do player: uma lente por vez ou lado a lado ──
+    // ── Layout do player ──
     // Cada lente é 16:9 (a câmera manda as duas empilhadas num frame só).
-    // Uma lente = 16x9, lado a lado = 32x9: lado a lado quando cada lente sai com
-    // pelo menos 60% do tamanho que teria sozinha (tela larga, celular deitado).
-    // A altura do player é limitada para sobrar espaço para a timeline embaixo.
+    // Aba Ao vivo: as duas lentes, empilhadas (16x18) ou lado a lado (32x9), o que
+    // der a imagem maior, encaixando na altura da janela.
+    // Aba Gravações: uma lente por vez (16x9, ⇅ troca) para sobrar espaço para a
+    // timeline; lado a lado só quando cada lente sai com 60% ou mais do tamanho
+    // que teria sozinha (tela larga, celular deitado).
+    // Tela cheia: sempre uma lente.
     const cams = document.getElementById('cams');
     const player = document.getElementById('player');
     const actionBar = document.getElementById('action-bar');
     const lensToggle = document.getElementById('lens-toggle');
+    const tabsEl = document.querySelector('.tabs');
+    const panelLive = document.getElementById('panel-live');
     let selectedLens = 'top';  // 'top' | 'bottom'
     try { if (localStorage.getItem('lens') === 'bottom') selectedLens = 'bottom'; } catch (e) {}
 
@@ -482,19 +487,30 @@
 
     function layoutLive() {
       const fs = isFullscreen();
-      let W, H;
+      let layout, unit;
       if (fs) {
-        W = window.innerWidth;
-        H = window.innerHeight;
+        layout = 'single';
+        unit = Math.min(window.innerWidth / 16, window.innerHeight / 9);
+      } else if (currentTab === 'live') {
+        const W = player.clientWidth - 32;  // padding lateral do #player
+        const top = player.getBoundingClientRect().top + 8;
+        const gap = parseFloat(getComputedStyle(document.body).rowGap) || 0;
+        const padBottom = parseFloat(getComputedStyle(document.body).paddingBottom) || 0;
+        const below = actionBar.offsetHeight + 8 + gap + tabsEl.offsetHeight + gap
+          + panelLive.offsetHeight + padBottom;
+        const H = Math.max(window.innerHeight - top - below, 180);
+        const stacked = Math.min(W / 16, H / 18);
+        const side = Math.min(W / 32, H / 9);
+        layout = side > stacked ? 'side' : 'stacked';
+        unit = Math.max(side, stacked);
       } else {
-        W = player.clientWidth - 32;  // padding lateral do #player
-        const share = currentTab === 'recordings' ? 0.45 : 0.7;
-        H = Math.max(window.innerHeight * share - actionBar.offsetHeight - 24, 140);
+        const W = player.clientWidth - 32;
+        const H = Math.max(window.innerHeight * 0.45 - actionBar.offsetHeight - 24, 140);
+        const single = Math.min(W / 16, H / 9);
+        const side = Math.min(W / 32, H / 9);
+        layout = side >= single * 0.6 ? 'side' : 'single';
+        unit = layout === 'side' ? side : single;
       }
-      const single = Math.min(W / 16, H / 9);
-      const side = Math.min(W / 32, H / 9);
-      const layout = !fs && side >= single * 0.6 ? 'side' : 'single';
-      const unit = layout === 'side' ? side : single;
       cams.dataset.layout = layout;
       cams.style.width = Math.floor(unit * 16 * (layout === 'side' ? 2 : 1)) + 'px';
       cams.querySelectorAll('.cam').forEach(c =>
