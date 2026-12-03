@@ -126,7 +126,7 @@
     Size: M
     Risk: L
 
-- [ ] T-015: Atualizar o README com o player único, a timeline e as fotos de evento
+- [x] T-015: Atualizar o README com o player único, a timeline e as fotos de evento
     Documentar o comportamento final em `README.md`, no tom e idioma atuais. Em "Funcionalidades": o player único no topo (ao vivo por padrão, uma lente por vez no celular com ⇅, lado a lado em tela larga, toque para tela cheia) e a aba **Gravações** (timeline vertical do dia com faixa contínua e eventos, cursor, rolar/tocar para tocar, zoom, cards com a foto que a câmera tira em cada evento, reprodução em segundos sem transcodificação, avanço contínuo, 1x/2x/4x, ±30 s, snapshot, "Baixar este trecho"). Em "Requisitos": a reprodução de gravações precisa de navegador com HEVC (testado no Chrome do Android); nos outros, ao vivo, timeline, fotos e download continuam funcionando. Em "Notas": a primeira reprodução de ~50 s vale só para o download; fotos de evento ficam em cache em `recordings/thumbs/` (~8 MB/dia, podem ser apagadas). Atualizar a tabela "Estrutura" se necessário.
     Acceptance: README descreve player único, timeline, fotos e requisito de HEVC; nenhuma menção à lista de gravações como forma de assistir.
     Verification: grep -q "HEVC" README.md && grep -qi "timeline" README.md && grep -q "thumbs" README.md && venv/bin/python -m pytest -q

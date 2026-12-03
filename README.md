@@ -4,17 +4,24 @@ Interface web leve para câmera IP **iCSee / XM (X6E-WEQ)** — visualização a
 
 ## Funcionalidades
 
-- **Ao vivo** — stream MJPEG a partir do RTSP da câmera, com botão de qualidade SD (substream, leve) / HD (stream principal reduzido, mais CPU no servidor). A captura só roda enquanto alguém está assistindo. As duas lentes da câmera aparecem lado a lado em telas largas e empilhadas no celular em pé, sempre cabendo na altura da tela; toque numa câmera para ampliá-la (zoom digital independente por câmera)
-- **Snapshot** — captura um quadro em JPEG
+- **Player único no topo** — fica fixo ao rolar e é compartilhado pelas abas: mostra o ao vivo por padrão e a gravação toca no mesmo lugar ("● Ao vivo" volta). Na aba **Ao vivo** aparecem as duas lentes (lado a lado em telas largas, empilhadas no celular em pé, sempre cabendo na altura da tela); na aba **Gravações**, uma lente por vez (⇅ troca) para sobrar espaço para a timeline, ou as duas lado a lado em tela larga. Toque numa lente para abri-la em tela cheia (em paisagem, se o celular deixar)
+- **Ao vivo** — stream MJPEG a partir do RTSP da câmera, com botão de qualidade SD (substream, leve) / HD (stream principal reduzido, mais CPU no servidor). A captura só roda enquanto alguém está assistindo. Zoom digital independente por lente
+- **Snapshot** — captura um quadro em JPEG (no ao vivo, da câmera; na gravação, do momento que está tocando, em resolução cheia)
 - **PTZ** — mover a câmera (pan/tilt) e zoom via ONVIF, com "segurar para mover"
-- **Gravações** — lista as gravações do SD por data (protocolo XMEye) e reproduz no navegador (download DVRIP → demux XM → transcode para H.264/MP4, com cache local)
+- **Gravações** — timeline do dia, como no app iCSee:
+  - régua vertical (recente em cima) com a gravação contínua e os eventos de movimento/alarme destacados; ‹ › e seletor de data para trocar de dia
+  - cursor fixo com o horário: role e solte (ou toque num ponto) para tocar dali; zoom por botões +/− ou pinça (de 2 h a 5 min entre rótulos)
+  - ao lado, a fila de cards dos eventos com a **foto que a câmera tira em cada evento**, hora e duração; a fila anda junto com a régua, deixando ao lado do cursor o card do horário do cursor, e também pode ser arrastada. Tocar no card toca o evento
+  - a reprodução começa em ~2 s de qualquer horário, sem transcodificar (o HEVC da câmera é só reempacotado), e segue sozinha de um arquivo para o outro, pulando buracos; no dia de hoje, espera as gravações novas
+  - velocidade 1x/2x/4x, ±30 s, foto do momento e **⬇ Baixar** o arquivo em MP4 (H.264)
 - **Login** — autenticação por sessão protegendo todas as rotas, com opção "Lembrar de mim" (30 dias)
 
 ## Requisitos
 
 - Python 3.9+
-- **ffmpeg** instalado e no `PATH` (necessário para o playback das gravações)
+- **ffmpeg** instalado e no `PATH` (necessário para tocar e baixar as gravações)
 - Uma câmera iCSee/XM na mesma rede, com RTSP, ONVIF (porta 8899) e XMEye (porta 34567) acessíveis
+- Para **tocar gravações**, um navegador que decodifique **HEVC (H.265)** — testado no Chrome do Android. Nos outros navegadores aparece um aviso no player; ao vivo, timeline, fotos dos eventos e download continuam funcionando
 
 Instalar o ffmpeg (Ubuntu/Debian):
 
@@ -103,11 +110,13 @@ journalctl -u cam-app -f          # logs
 | `templates/login.html`| Tela de login                                                            |
 | `deploy.sh`           | Deploy para servidor remoto via rsync + systemd                          |
 | `deploy/`             | Template do serviço systemd e script de setup executado no servidor      |
-| `recordings/`         | Cache dos MP4 já transcodados (pode ser apagado a qualquer momento)      |
+| `recordings/`         | Cache dos MP4 baixados e, em `recordings/thumbs/`, das fotos de evento (pode ser apagado a qualquer momento) |
 | `tests/`              | Testes (pytest): `pip install -r requirements-dev.txt && pytest -q`       |
 
 ## Notas
 
 - O app roda em **HTTP puro** — adequado para uso na LAN. As credenciais e o cookie de sessão trafegam em claro: quem capturar o tráfego da rede pode copiar o cookie e usá-lo enquanto ele valer (até 30 dias com "Lembrar de mim"). Se for expor fora de casa, use um proxy reverso com HTTPS.
-- A **primeira reprodução** de uma gravação leva ~50s (download + transcode); reproduções seguintes são instantâneas por vir do cache em `recordings/`.
-- Cada gravação em cache ocupa ~27 MB. Apague `recordings/` quando quiser liberar espaço.
+- Tocar uma gravação não grava nada em disco: o vídeo vem da câmera em streaming. Só um stream de gravação fica aberto por vez, então dois aparelhos assistindo gravações ao mesmo tempo derrubam um ao outro.
+- **⬇ Baixar** leva ~50 s na primeira vez para um arquivo de 5 min (download + transcode para H.264); depois é instantâneo, pelo cache em `recordings/`. Cada arquivo em cache ocupa ~27 MB.
+- As **fotos de evento** ficam em cache em `recordings/thumbs/` (uma foto por evento, ~2,5 MB por dia). Na primeira vez que um dia é aberto, elas aparecem aos poucos (a câmera entrega uma por vez).
+- Apague `recordings/` quando quiser liberar espaço.

@@ -27,7 +27,7 @@ No cam-app, antes desta mudança:
   - **Cursor fixo** com o horário escrito. Rolar a régua (rolagem nativa do celular) passa o tempo por baixo do cursor; ao parar de rolar, toca dali. Tocar num ponto da régua toca daquele horário.
   - Durante a reprodução, a régua rola sozinha para o cursor acompanhar o horário que está tocando.
   - **Zoom** com botões + / − e pinça.
-- **Cards de evento** à direita da régua, alinhados ao horário (empurrados para baixo quando se sobrepõem):
+- **Cards de evento** à direita da régua, numa **fila sincronizada** com ela (como no iCSee; decisão do usuário em 2026-12-03, depois de testar os cards empurrados e o agrupamento "+N"): a régua e a fila rolam cada uma por si, a coluna arrastada manda e a outra acompanha, e o card ao lado do cursor é sempre o do horário do cursor (dentro do card, topo = fim do evento e base = início; a folga entre cards = tempo sem eventos):
   - Um card por **evento de movimento/alarme**. Arquivos `[M]`/`[A]` colados (folga ≤ 2 s) viram um evento só.
   - O card mostra a **foto que a própria câmera tira no evento** (JPG no cartão SD, 640×720 com as duas lentes), recortada na mesma lente do player, com hora de início e duração (`18:34:40  0'54"`).
   - Tocar no card toca a gravação a partir do início do evento.
@@ -270,7 +270,7 @@ def group_events(recordings, pictures, gap=2):
 
 - **Desenho em canvas da gravação:** desenhar duas metades de um quadro 2304×2592 a 12,5 fps (até 50 fps em 4x) no celular. Na prática é uma cópia na GPU. Se pesar, ficar só no `<video>` com o recorte via CSS na lente selecionada.
 - **Muitos cards carregando fotos:** cada foto é uma sessão DVRIP (~0,5 s). Mitigação: `loading="lazy"`, um download por vez no servidor, cache em disco.
-- **Sincronia entre cards e régua:** os cards são empurrados para baixo quando se sobrepõem e podem se afastar do horário em horas com muitos eventos. Mitigação: o zoom espalha os cards. O horário escrito no card é a referência.
+- **Sincronia entre cards e régua:** ~~cards empurrados para baixo~~ se afastavam mais de 1 h do horário em tardes movimentadas, e o agrupamento "+N" escondia eventos; resolvido com a fila sincronizada (o card do horário do cursor fica sempre no cursor). Num intervalo longo sem eventos, a fila quase não anda enquanto a régua avança.
 - **Rolagem nativa disparando reprodução sem querer:** só toca depois de rolagem iniciada pelo usuário (toque/roda), parada há ~400 ms. Rolagem programática é marcada e ignorada.
 - **Limite de conexões da câmera:** stream (1 por vez) + download de foto (1 por vez) + listagem. O spike mostrou 2 sessões simultâneas ok.
 - **Servidor de dev do Werkzeug:** só percebe que o cliente saiu na próxima escrita. Coberto por "um stream por vez" e pelo teste manual 10.
