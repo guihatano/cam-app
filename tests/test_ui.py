@@ -240,3 +240,37 @@ def test_pinch_changes_one_level_per_step(auth_client):
     steps = run_js(html, ["pinchStep"], "[1.0, 1.39, 1.4, 2.5, 0.72, 1 / 1.4, 0.3].map(pinchStep)")
 
     assert steps == [0, 0, 1, 1, 0, -1, -1]
+
+
+def test_recording_bar_has_speed_skip_and_snapshot(auth_client):
+    html = index_html(auth_client)
+    bar = html[html.index('id="rec-actions"'):html.index('class="tabs"')]
+
+    assert 'id="speed"' in bar
+    assert 'id="skip-back"' in bar
+    assert 'id="skip-fwd"' in bar
+    assert "recSnapshot()" in bar
+
+
+@needs_node
+def test_skip_seeks_inside_buffer_and_streams_outside(auth_client):
+    html = index_html(auth_client)
+
+    def plan(t, delta, ranges="[[100, 200]]"):
+        return run_js(html, ["skipPlan"], f"skipPlan({ranges}, {t}, {delta})")
+
+    assert plan(150, 30) == {"seek": 180}
+    assert plan(150, -30) == {"seek": 120}
+    assert plan(190, 30) == {"stream": 220}     # passou do que chegou: novo stream
+    assert plan(110, -30) == {"stream": 80}     # antes do buffer (já descartado)
+    assert plan(86390, 30, "[]") == {"stream": 86399}  # limitado ao dia
+    assert plan(10, -30, "[]") == {"stream": 0}
+
+
+@needs_node
+def test_recording_snapshot_is_named_after_recorded_time(auth_client):
+    html = index_html(auth_client)
+
+    name = run_js(html, ["fmtClock", "recSnapshotName"], "recSnapshotName('2026-12-02', 51316.7)")
+
+    assert name == "gravacao_2026-12-02_14-15-16.jpg"

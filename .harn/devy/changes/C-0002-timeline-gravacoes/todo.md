@@ -108,7 +108,7 @@
     Size: S
     Risk: L
 
-- [ ] T-013: Adicionar velocidade 1x/2x/4x, pular ±30 s e snapshot da gravação
+- [x] T-013: Adicionar velocidade 1x/2x/4x, pular ±30 s e snapshot da gravação
     Extras da barra de ações em modo gravação. Em `templates/index.html`: grupo 1x/2x/4x (`id="speed"`, ativo destacado) aplicando `video.playbackRate` **e** `video.defaultPlaybackRate`, para valer depois de um `streamPlay` novo. `id="skip-back"` (−30 s) e `id="skip-fwd"` (+30 s): alvo = `currentTime ± 30`, limitado ao dia; se o alvo estiver dentro de `video.buffered`, só muda `currentTime`, senão `streamPlay(date + ' ' + fmtClock(alvo))`. Snapshot (📷) em modo gravação: gera JPEG da lente selecionada a partir do canvas dela (ou das duas lado a lado em tela larga) em resolução cheia (desenhar a metade do quadro num canvas temporário 2304×1296), `toBlob('image/jpeg', 0.92)`, e baixa como `gravacao_YYYY-MM-DD_HH-MM-SS.jpg` (horário de `currentTime`); em modo ao vivo continua o snapshot atual. Layout no celular em pé: horário + −30/▶❚❚/+30 numa linha; velocidade, 📷, (T-014) ⬇ e "● Ao vivo" na seguinte, com alvos de toque ≥ 40 px. Em `tests/test_ui.py`: `GET /` tem `id="speed"`, `id="skip-back"` e `id="skip-fwd"`.
     Acceptance: testes passam; no harness MSE, 2x muda `playbackRate` e continua após novo `streamPlay`, ±30 s dentro do buffer não dispara `/api/stream` e fora dispara; snapshot gera download de JPEG; no celular, 2x/4x tocam sem travar continuamente.
     Verification: venv/bin/python -m pytest -q

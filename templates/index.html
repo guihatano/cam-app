@@ -426,6 +426,13 @@
       text-align: center;
     }
     .go-live { color: #f87171; border-color: #5b2a2a; }
+    #rec-actions { flex-direction: column; gap: 8px; }
+    .action-row { display: flex; gap: 10px; align-items: center; justify-content: center; }
+    .speed { display: flex; }
+    .speed button { min-width: 44px; border-radius: 0; margin-left: -1px; }
+    .speed button:first-child { border-radius: 6px 0 0 6px; margin-left: 0; }
+    .speed button:last-child { border-radius: 0 6px 6px 0; }
+    .speed button.active { background: #14b8a6; border-color: #14b8a6; color: #fff; }
 
     /* Telas baixas (tablet ou celular deitado): menos cabeçalho, mais vídeo.
        Status vai para a mesma linha dos botões. */
@@ -493,10 +500,23 @@
         <button onclick="snapshot()" title="Salvar foto">📷</button>
         <button id="quality-btn" onclick="toggleQuality()" title="Alternar qualidade do ao vivo"></button>
       </div>
+      <!-- Gravação: horário e navegação numa linha; velocidade, foto e ao vivo na outra -->
       <div class="action-bar" id="rec-actions" hidden>
-        <span class="pb-clock" id="pb-clock">--:--:--</span>
-        <button id="pb-play" onclick="togglePlay()" title="Reproduzir / pausar" disabled>▶</button>
-        <button class="go-live" id="go-live" onclick="setPlayerMode('live')" title="Voltar ao ao vivo">● Ao vivo</button>
+        <div class="action-row">
+          <span class="pb-clock" id="pb-clock">--:--:--</span>
+          <button id="skip-back" onclick="skip(-30)" title="Voltar 30 s">−30</button>
+          <button id="pb-play" onclick="togglePlay()" title="Reproduzir / pausar" disabled>▶</button>
+          <button id="skip-fwd" onclick="skip(30)" title="Avançar 30 s">+30</button>
+        </div>
+        <div class="action-row">
+          <div class="speed" id="speed">
+            <button data-rate="1" class="active">1x</button>
+            <button data-rate="2">2x</button>
+            <button data-rate="4">4x</button>
+          </div>
+          <button onclick="recSnapshot()" title="Salvar foto deste momento">📷</button>
+          <button class="go-live" id="go-live" onclick="setPlayerMode('live')" title="Voltar ao ao vivo">● Ao vivo</button>
+        </div>
       </div>
     </div>
   </div>
@@ -868,6 +888,17 @@
       return new Promise(resolve => setTimeout(resolve, ms));
     }
 
+    // ±30 s: dentro do que já chegou, só muda a posição; fora (ainda não chegou ou
+    // já descartado), abre um stream novo. Limitado ao dia.
+    function skipPlan(ranges, t, delta) {
+      const to = Math.min(Math.max(t + delta, 0), 86399);
+      return ranges.some(([start, end]) => to >= start && to < end) ? { seek: to } : { stream: to };
+    }
+
+    function recSnapshotName(date, sec) {
+      return 'gravacao_' + date + '_' + fmtClock(sec).replace(/:/g, '-') + '.jpg';
+    }
+
     function showPbOverlay(text, action) {
       pb.overlay.textContent = text;
       if (action) {
@@ -1073,6 +1104,47 @@
     function togglePlay() {
       if (pb.video.paused) pb.video.play().catch(() => {});
       else pb.video.pause();
+    }
+
+    function skip(delta) {
+      if (!pb.ms) return;
+      const b = pb.video.buffered, ranges = [];
+      for (let i = 0; i < b.length; i++) ranges.push([b.start(i), b.end(i)]);
+      const plan = skipPlan(ranges, pb.video.currentTime, delta);
+      if ('seek' in plan) pb.video.currentTime = plan.seek;
+      else streamPlay(pb.date + ' ' + fmtClock(plan.stream));
+    }
+
+    // Velocidade: defaultPlaybackRate faz valer também depois de um streamPlay
+    // novo (o load() volta playbackRate para o default)
+    function setSpeed(rate) {
+      pb.video.playbackRate = pb.video.defaultPlaybackRate = rate;
+      document.querySelectorAll('#speed button').forEach(b =>
+        b.classList.toggle('active', +b.dataset.rate === rate));
+    }
+    document.querySelectorAll('#speed button').forEach(b =>
+      b.addEventListener('click', () => setSpeed(+b.dataset.rate)));
+
+    // Foto da gravação em resolução cheia: a metade do quadro da lente do player
+    // (as duas lado a lado se o player mostra as duas)
+    function recSnapshot() {
+      const v = pb.video, vw = v.videoWidth, vh = v.videoHeight;
+      if (!vw || !vh || v.readyState < 2) return;
+      const lenses = cams.dataset.layout === 'side' ? ['top', 'bottom'] : [selectedLens];
+      const c = document.createElement('canvas');
+      c.width = vw * lenses.length;
+      c.height = vh / 2;
+      const ctx = c.getContext('2d');
+      lenses.forEach((lens, k) => ctx.drawImage(v, 0, lens === 'top' ? 0 : vh / 2, vw, vh / 2, k * vw, 0, vw, vh / 2));
+      const name = recSnapshotName(pb.date, v.currentTime);
+      c.toBlob(blob => {
+        if (!blob) return;
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = name;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      }, 'image/jpeg', 0.92);
     }
 
     function updatePlayButton() {
@@ -1640,6 +1712,11 @@
       if (playerMode !== 'rec' || !pb.ms || pb.date !== tl.date) return;
       tlMarkPlaying(pb.video.currentTime);
       if (pb.video.paused || tl.touching || tl.userScrolling) return;
+      tlScrollTo(pb.video.currentTime);
+    });
+    pb.video.addEventListener('seeked', () => {
+      if (playerMode !== 'rec' || !pb.ms || pb.date !== tl.date || tl.touching || tl.userScrolling) return;
+      tlMarkPlaying(pb.video.currentTime);
       tlScrollTo(pb.video.currentTime);
     });
     pb.video.addEventListener('emptied', () => tlMarkPlaying(null));
