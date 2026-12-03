@@ -515,6 +515,7 @@
             <button data-rate="4">4x</button>
           </div>
           <button onclick="recSnapshot()" title="Salvar foto deste momento">📷</button>
+          <button id="rec-download" onclick="recDownload()" title="Baixar o arquivo deste momento (MP4)">⬇</button>
           <button class="go-live" id="go-live" onclick="setPlayerMode('live')" title="Voltar ao ao vivo">● Ao vivo</button>
         </div>
       </div>
@@ -1124,6 +1125,40 @@
     }
     document.querySelectorAll('#speed button').forEach(b =>
       b.addEventListener('click', () => setSpeed(+b.dataset.rate)));
+
+    // Baixa o arquivo da câmera que contém o momento atual, em MP4 H.264 (o fluxo
+    // do /playback: ~1 min na primeira vez, depois sai do cache em recordings/)
+    async function recDownload() {
+      const btn = document.getElementById('rec-download');
+      const t = pb.video.currentTime;
+      const rec = pb.date === tl.date && tl.recordings.find(r => {
+        const span = recSpan(r);
+        return span && t >= span[0] && t < span[1];
+      });
+      const flash = (text) => {
+        btn.textContent = text;
+        setTimeout(() => { btn.textContent = '⬇'; }, 4000);
+      };
+      if (!rec) { flash('Sem arquivo neste horário'); return; }
+      btn.disabled = true;
+      btn.textContent = 'Preparando (~1 min)...';
+      try {
+        const q = new URLSearchParams({ filename: rec.filename, start: rec.start, end: rec.end, download: '1' });
+        const resp = await fetch('/playback?' + q);
+        if (!resp.ok) throw new Error((await resp.text()) || ('HTTP ' + resp.status));
+        const url = URL.createObjectURL(await resp.blob());
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = rec.start.replace(' ', '_').replace(/:/g, '-') + '.mp4';
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        btn.textContent = '⬇';
+      } catch (e) {
+        flash('Erro: ' + e.message);
+      } finally {
+        btn.disabled = false;
+      }
+    }
 
     // Foto da gravação em resolução cheia: a metade do quadro da lente do player
     // (as duas lado a lado se o player mostra as duas)

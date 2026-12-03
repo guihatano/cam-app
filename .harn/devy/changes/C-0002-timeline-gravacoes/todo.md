@@ -117,7 +117,7 @@
     Size: M
     Risk: L
 
-- [ ] T-014: Adicionar "⬇ Baixar este trecho" usando o fluxo atual de MP4 em cache
+- [x] T-014: Adicionar "⬇ Baixar este trecho" usando o fluxo atual de MP4 em cache
     O download do arquivo continua útil para salvar/compartilhar. Em `app.py`, rota `/playback`: parâmetro opcional `download=1` serve o mesmo MP4 com `send_file(mp4_path, mimetype="video/mp4", conditional=True, as_attachment=True, download_name=os.path.basename(mp4_path))`; sem o parâmetro, continua inline. Em `templates/index.html`: botão `id="rec-download"` (⬇) na barra de ações em modo gravação, que acha nas gravações do dia o arquivo que contém `video.currentTime`, faz `fetch('/playback?filename=...&start=...&end=...&download=1')` com o botão desabilitado e o texto "Preparando (~1 min)...", gera um object URL do blob, clica num `<a download>` e revoga a URL; erro mostra a mensagem e reabilita. Em `tests/test_recordings.py`: com `app._prepare_playback` trocado para devolver um arquivo temporário `2026-12-03_14-35-00.mp4`, `download=1` → `Content-Disposition: attachment; filename=2026-12-03_14-35-00.mp4`; sem `download` → sem `attachment`. Em `tests/test_ui.py`: `GET /` tem `id="rec-download"`.
     Acceptance: testes passam; no navegador, "⬇" durante uma gravação baixa o MP4 H.264 do arquivo (primeira vez ~50 s, depois instantâneo pelo cache).
     Verification: venv/bin/python -m pytest -q

@@ -274,3 +274,11 @@ def test_recording_snapshot_is_named_after_recorded_time(auth_client):
     name = run_js(html, ["fmtClock", "recSnapshotName"], "recSnapshotName('2026-12-02', 51316.7)")
 
     assert name == "gravacao_2026-12-02_14-15-16.jpg"
+
+
+def test_recording_bar_has_download_button(auth_client):
+    html = index_html(auth_client)
+    bar = html[html.index('id="rec-actions"'):html.index('class="tabs"')]
+
+    assert 'id="rec-download"' in bar
+    assert "recDownload()" in bar

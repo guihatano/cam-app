@@ -422,3 +422,29 @@ def test_thumb_downloads_once_and_caches_on_disk(auth_client, picture_camera):
 
 def test_thumb_requires_login(client, picture_camera):
     assert client.get("/api/thumb", query_string={"ts": "2024-05-10 14:50:03"}).status_code == 401
+
+
+def _fake_mp4(tmp_path, monkeypatch):
+    mp4 = tmp_path / "2026-12-03_14-35-00.mp4"
+    mp4.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64)
+    monkeypatch.setattr(app_module, "_prepare_playback", lambda filename, start, end: str(mp4))
+    return "/playback?filename=x.h264&start=2026-12-03%2014:35:00&end=2026-12-03%2014:40:00"
+
+
+def test_playback_download_is_served_as_attachment(auth_client, tmp_path, monkeypatch):
+    url = _fake_mp4(tmp_path, monkeypatch)
+
+    resp = auth_client.get(url + "&download=1")
+
+    assert resp.status_code == 200
+    assert resp.mimetype == "video/mp4"
+    assert resp.headers["Content-Disposition"] == "attachment; filename=2026-12-03_14-35-00.mp4"
+
+
+def test_playback_without_download_stays_inline(auth_client, tmp_path, monkeypatch):
+    url = _fake_mp4(tmp_path, monkeypatch)
+
+    resp = auth_client.get(url)
+
+    assert resp.status_code == 200
+    assert "attachment" not in resp.headers.get("Content-Disposition", "")

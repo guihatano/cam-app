@@ -886,6 +886,10 @@ def playback():
     except Exception as e:
         return f"Playback error: {e}", 500
 
+    # download=1: mesmo MP4, como anexo (botão "⬇" do player)
+    if request.args.get("download") == "1":
+        return send_file(mp4_path, mimetype="video/mp4", conditional=True,
+                         as_attachment=True, download_name=os.path.basename(mp4_path))
     return send_file(mp4_path, mimetype="video/mp4", conditional=True)
 
 
