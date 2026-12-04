@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, date, timedelta
 from urllib.parse import urlparse
 
@@ -412,6 +413,22 @@ def _day_recordings(day, need=None):
     return _day_data(day, need)["recordings"]
 
 
+def _find_in_day(day, need, kind, match):
+    """Item da lista do dia (``kind``: "recordings" ou "pictures") que satisfaz ``match``.
+
+    Usa a lista em cache mesmo vencida: um arquivo que já estava listado não muda, e
+    relistar o dia custa ~3,5 s de câmera por foto. Só consulta a câmera se o item
+    não estiver lá (ex.: arquivo novo de hoje).
+    """
+    with _day_cache_lock:
+        entry = _day_cache.get(day.isoformat())
+    if entry:
+        found = next((x for x in entry[1][kind] if match(x)), None)
+        if found:
+            return found
+    return next((x for x in _day_data(day, need)[kind] if match(x)), None)
+
+
 def _parse_ts(s):
     return datetime.strptime(s, TS_FMT)
 
@@ -514,6 +531,32 @@ STREAM_QUEUE_MAX = 96 * 1024 * 1024
 
 _active_stream = None
 _active_stream_lock = threading.Lock()
+
+# Vídeo pedido tem prioridade sobre as fotos dos cards: a câmera atende um download
+# de cada vez bem (com uma foto baixando junto, o vídeo começava na metade da
+# velocidade), e cada download ainda leva ~1 s para ser liberado nela.
+STREAM_PRIORITY_WAIT = 10
+_streams_starting = 0
+_streams_cond = threading.Condition()
+
+
+@contextmanager
+def _stream_starting():
+    """Marca um stream começando (até o 1º I-frame): as fotos esperam."""
+    global _streams_starting
+    with _streams_cond:
+        _streams_starting += 1
+    try:
+        yield
+    finally:
+        with _streams_cond:
+            _streams_starting -= 1
+            _streams_cond.notify_all()
+
+
+def _wait_streams_started(timeout=STREAM_PRIORITY_WAIT):
+    with _streams_cond:
+        _streams_cond.wait_for(lambda: _streams_starting == 0, timeout)
 
 
 def _remux_cmd():
@@ -740,9 +783,10 @@ def api_stream():
     rec, effective = found
 
     stream = RecordingStream(rec, effective, codec)
-    _activate_stream(stream)
-    stream.begin()
-    got = stream.ready.wait(STREAM_FIRST_FRAME_TIMEOUT)
+    with _stream_starting():
+        _activate_stream(stream)
+        stream.begin()
+        got = stream.ready.wait(STREAM_FIRST_FRAME_TIMEOUT)
     if stream.first_ts is None:
         error = stream.error
         stream.stop()
@@ -770,10 +814,13 @@ os.makedirs(RECORDINGS_DIR, exist_ok=True)
 # Fotos de evento baixadas da câmera (miniaturas dos cards); pode ser apagado à vontade
 THUMBS_DIR = os.path.join(RECORDINGS_DIR, "thumbs")
 _thumb_lock = threading.Lock()  # um download de foto por vez na câmera
+# Com um vídeo baixando, a câmera às vezes não responde à foto (medido: 1 em 5).
+# Desiste antes dos 10 s padrão para não segurar as outras; o card tenta de novo depois.
+PHOTO_CAMERA_TIMEOUT = 4
 
 
 def _download_picture(pic):
-    with XMEyeClient(CAMERA_HOST) as client:
+    with XMEyeClient(CAMERA_HOST, timeout=PHOTO_CAMERA_TIMEOUT) as client:
         if not client.login(CAMERA_USER, CAMERA_PASS):
             raise CameraLoginError("Camera login failed")
         return client.download_picture(pic["filename"], pic["ts"], pic["end"])
@@ -793,18 +840,18 @@ def api_thumb():
 
     path = os.path.join(THUMBS_DIR, ts.strftime("%Y-%m-%d_%H-%M-%S") + ".jpg")
     if not os.path.exists(path):
+        key = ts.strftime(TS_FMT)
         try:
-            pictures = _day_data(ts.date(), need=ts)["pictures"]
+            pic = _find_in_day(ts.date(), ts, "pictures", lambda p: p["ts"] == key)
         except CameraLoginError:
             return "Falha no login da câmera", 502
         except Exception as e:
             return f"Erro ao listar fotos: {e}", 502
-        key = ts.strftime(TS_FMT)
-        pic = next((p for p in pictures if p["ts"] == key), None)
         if not pic:
             return "Foto não encontrada", 404
         with _thumb_lock:
             if not os.path.exists(path):
+                _wait_streams_started()
                 try:
                     jpeg = _download_picture(pic)
                 except Exception as e:
@@ -817,17 +864,16 @@ def api_thumb():
                     f.write(jpeg)
                 os.replace(tmp, path)
 
-    resp = send_file(path, mimetype="image/jpeg")
-    resp.headers["Cache-Control"] = "max-age=31536000, immutable"
-    return resp
+    return _send_photo(path)
 
 
 def _frame_cmd():
     # 1º quadro do arquivo (I-frame HEVC 2304x2592) -> JPEG 640x720, o mesmo formato
     # das fotos de evento da câmera (duas lentes empilhadas). Um quadro só: ~0,2 s de
-    # CPU num núcleo x86, ~1 s num Cortex-A53. nice: não disputa com o resto.
+    # CPU num núcleo x86, ~1 s num Cortex-A53. nice 19: abaixo da conversão H.264 do
+    # PC (nice 10), que precisa acompanhar o tempo real.
     return [
-        "nice", "-n", "10",
+        "nice", "-n", "19",
         "ffmpeg", "-loglevel", "error",
         "-f", "hevc", "-i", "pipe:0", "-frames:v", "1",
         "-vf", "scale=640:720", "-q:v", "5",
@@ -836,7 +882,7 @@ def _frame_cmd():
 
 
 def _download_first_iframe(rec):
-    with XMEyeClient(CAMERA_HOST) as client:
+    with XMEyeClient(CAMERA_HOST, timeout=PHOTO_CAMERA_TIMEOUT) as client:
         if not client.login(CAMERA_USER, CAMERA_PASS):
             raise CameraLoginError("Camera login failed")
         return client.download_first_iframe(rec["filename"], rec["start"], rec["end"])
@@ -858,37 +904,42 @@ def api_frame():
 
     path = os.path.join(THUMBS_DIR, ts.strftime("%Y-%m-%d_%H-%M-%S") + "_v.jpg")
     if not os.path.exists(path):
+        key = ts.strftime(TS_FMT)
         try:
-            recordings = _day_recordings(ts.date(), need=ts)
+            rec = _find_in_day(ts.date(), ts, "recordings", lambda r: r["start"] == key)
         except CameraLoginError:
             return "Falha no login da câmera", 502
         except Exception as e:
             return f"Erro ao listar gravações: {e}", 502
-        key = ts.strftime(TS_FMT)
-        rec = next((r for r in recordings if r["start"] == key), None)
         if not rec:
             return "Gravação não encontrada", 404
-        with _thumb_lock:
-            if not os.path.exists(path):
-                try:
-                    iframe = _download_first_iframe(rec)
-                except Exception as e:
-                    return f"Erro ao baixar o vídeo: {e}", 502
-                if not iframe:
-                    return "A câmera não enviou vídeo", 502
-                try:
-                    jpeg = subprocess.run(_frame_cmd(), input=iframe, capture_output=True,
-                                          timeout=30).stdout
-                except subprocess.TimeoutExpired:
-                    return "Demorou demais para gerar a foto", 502
-                if not jpeg.startswith(b"\xff\xd8"):
-                    return "Não foi possível gerar a foto", 502
-                os.makedirs(THUMBS_DIR, exist_ok=True)
-                tmp = path + ".part"
-                with open(tmp, "wb") as f:
-                    f.write(jpeg)
-                os.replace(tmp, path)
+        with _thumb_lock:  # só a câmera; decodificar fica fora, junto da próxima foto
+            if os.path.exists(path):
+                return _send_photo(path)
+            _wait_streams_started()
+            try:
+                iframe = _download_first_iframe(rec)
+            except Exception as e:
+                return f"Erro ao baixar o vídeo: {e}", 502
+        if not iframe:
+            return "A câmera não enviou vídeo", 502
+        try:
+            jpeg = subprocess.run(_frame_cmd(), input=iframe, capture_output=True,
+                                  timeout=30).stdout
+        except subprocess.TimeoutExpired:
+            return "Demorou demais para gerar a foto", 502
+        if not jpeg.startswith(b"\xff\xd8"):
+            return "Não foi possível gerar a foto", 502
+        os.makedirs(THUMBS_DIR, exist_ok=True)
+        tmp = f"{path}.{threading.get_ident()}.part"
+        with open(tmp, "wb") as f:
+            f.write(jpeg)
+        os.replace(tmp, path)
 
+    return _send_photo(path)
+
+
+def _send_photo(path):
     resp = send_file(path, mimetype="image/jpeg")
     resp.headers["Cache-Control"] = "max-age=31536000, immutable"
     return resp

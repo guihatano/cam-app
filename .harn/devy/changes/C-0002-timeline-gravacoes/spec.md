@@ -110,6 +110,7 @@ DEPLOY_HOST=192.168.68.115 ./deploy.sh
 - O arquivo é **sempre resolvido a partir da lista de fotos da própria câmera**: o cliente nunca manda nome de arquivo.
 - Primeira vez: baixa da câmera via `download_recording` e para assim que o JPEG fecha (`FF D9`), em vez de esperar o idle-timeout de 3 s. Grava em `recordings/thumbs/YYYY-MM-DD_HH-MM-SS.jpg`. Depois serve do disco.
 - Um download de foto por vez no servidor (lock), para não abrir dezenas de sessões na câmera quando a tela carrega vários cards.
+- Prioridade do vídeo (ajuste de 2026-12-04, depois do deploy das fotos da gravação contínua deixar vídeo e fotos lentos): o navegador pede no máximo 2 fotos por vez, a do card que apareceu por último primeiro, descarta as de cards que saíram da tela e não pede nenhuma enquanto o vídeo pedido começa; no servidor, a foto espera o stream que está começando (até 10 s), usa a lista do dia em cache mesmo vencida, desiste da câmera em 4 s e decodifica fora do lock (com `nice 19`). Medido localmente: o vídeo começou em 2,3–3,8 s com fotos pendentes, contra 2,6–30,7 s antes.
 - `ts` inválido → 400. Foto inexistente → 404.
 
 `GET /api/stream?start=YYYY-MM-DD HH:MM:SS` (entregue na 1ª fatia, sem mudança)

@@ -831,6 +831,7 @@
       codec: null,        // 'hevc' (reempacotado) ou 'h264' (convertido no servidor)
       waitingNew: false,  // hoje, no fim do gravado: esperando a câmera fechar o próximo arquivo
       dayEnded: false,    // dia passado: não há mais gravação depois do que está no buffer
+      startingUntil: 0,   // até quando o vídeo pedido está começando (fotos dos cards esperam)
     };
 
     // HEVC sem conversão se o navegador decodifica (Chrome do Android); senão H.264
@@ -973,6 +974,7 @@
       pb.sb = null;
       pb.streamStart = pb.streamEnd = null;
       pb.waitingNew = pb.dayEnded = false;
+      pb.startingUntil = 0;
       pb.video.pause();
       pb.video.removeAttribute('src');
       pb.video.load();
@@ -1010,6 +1012,7 @@
           // Primeiro pedaço tocável: vai para o início dele e toca
           pb.video.currentTime = pb.video.buffered.start(0);
           pb.video.play().catch(() => {});
+          if (pb.startingUntil) { pb.startingUntil = 0; pumpThumbs(); }
         }
         if (pb.sb.buffered.length && pb.video.currentTime - pb.sb.buffered.start(0) > BUFFER_BEHIND_KEEP + 10) {
           await trimBehind(BUFFER_BEHIND_KEEP);
@@ -1034,6 +1037,9 @@
       document.getElementById('speed').style.display = pb.codec === 'h264' ? 'none' : '';
       if (pb.codec === 'h264') setSpeed(1);
       showPbOverlay('Carregando...');
+      // as fotos dos cards esperam o vídeo começar (com limite, se ele não vier)
+      pb.startingUntil = Date.now() + VIDEO_FIRST_MS;
+      setTimeout(pumpThumbs, VIDEO_FIRST_MS + 50);
       const ms = new MediaSource();
       pb.ms = ms;
       pb.video.src = URL.createObjectURL(ms);
@@ -1487,25 +1493,70 @@
     }
 
     // Foto do card só depois que ele fica TL_THUMB_DELAY_MS na tela: rolar o dia
-    // inteiro não pede centenas de fotos (as da gravação contínua o servidor gera
-    // uma por vez, ~2-4 s cada na primeira vez)
+    // inteiro não pede centenas de fotos. As da gravação contínua o servidor gera uma
+    // por vez (~2-3 s cada na primeira vez), e cada pedido prende uma das ~6 conexões
+    // do navegador: no máximo TL_THUMB_PARALLEL por vez, primeiro a do card que
+    // apareceu por último, e nenhuma nova enquanto o vídeo pedido começa.
     const TL_THUMB_DELAY_MS = 300;
+    const TL_THUMB_PARALLEL = 2;
+    const VIDEO_FIRST_MS = 10000;
+    const thumbs = { wanted: new Set(), busy: 0, seq: 0 };
     const thumbObserver = new IntersectionObserver((entries) => {
       for (const e of entries) {
-        clearTimeout(e.target._thumbTimer);
-        if (e.isIntersecting) e.target._thumbTimer = setTimeout(() => loadThumb(e.target), TL_THUMB_DELAY_MS);
+        const el = e.target;
+        clearTimeout(el._thumbTimer);
+        el._visible = e.isIntersecting;
+        if (!e.isIntersecting) { thumbs.wanted.delete(el); continue; }
+        el._thumbTimer = setTimeout(() => {
+          el._seen = ++thumbs.seq;
+          thumbs.wanted.add(el);
+          pumpThumbs();
+        }, TL_THUMB_DELAY_MS);
       }
     }, { root: tl.cards, rootMargin: '40px 0px' });
+
+    function videoStarting() {
+      return Date.now() < pb.startingUntil;
+    }
+
+    // Próxima foto a pedir: a do card visível que entrou na tela por último
+    function pickThumb(wanted) {
+      let best = null;
+      for (const t of wanted) if (t._visible && (!best || t._seen > best._seen)) best = t;
+      return best;
+    }
+
+    function pumpThumbs() {
+      while (thumbs.busy < TL_THUMB_PARALLEL && !videoStarting()) {
+        const t = pickThumb(thumbs.wanted);
+        if (!t) return;
+        thumbs.wanted.delete(t);
+        thumbs.busy++;
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          thumbs.busy--;
+          pumpThumbs();
+        };
+        const img = t.querySelector('img');
+        img.addEventListener('load', () => tl.loadedThumbs.add(t.dataset.src), { once: true });
+        img.addEventListener('load', finish, { once: true });
+        img.addEventListener('error', finish, { once: true });
+        setTimeout(finish, 30000);  // garantia: a fila nunca trava
+        loadThumb(t);
+      }
+    }
 
     function loadThumb(thumb) {
       thumbObserver.unobserve(thumb);
       thumb.querySelectorAll('img').forEach(img => { img.src = img.dataset.src; });
-      tl.loadedThumbs.add(thumb.dataset.src);
     }
 
     // Fila de cards, do mais recente para o mais antigo
     function tlRenderCards() {
       thumbObserver.disconnect();
+      thumbs.wanted.clear();
       const spans = tl.items.map(recSpan);
       // a fila sincronizada precisa de cards sem sobreposição
       for (let i = 0, prev = -1; i < spans.length; i++) {

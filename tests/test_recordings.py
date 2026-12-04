@@ -423,6 +423,7 @@ class PictureFake(StreamingFake):
 @pytest.fixture
 def picture_camera(monkeypatch, tmp_path):
     PictureFake.downloads = 0
+    StreamingFake.searches = 0
     monkeypatch.setattr(app_module, "XMEyeClient", PictureFake)
     monkeypatch.setattr(app_module, "THUMBS_DIR", str(tmp_path / "thumbs"))
     return tmp_path / "thumbs"
@@ -482,6 +483,7 @@ class FrameFake(StreamingFake):
 def frame_camera(monkeypatch, tmp_path):
     FrameFake.downloads = 0
     FrameFake.iframe = nal("VPS") + nal("IDR")
+    StreamingFake.searches = 0
     monkeypatch.setattr(app_module, "XMEyeClient", FrameFake)
     monkeypatch.setattr(app_module, "THUMBS_DIR", str(tmp_path / "thumbs"))
     # decodificação falsa: "JPEG" = SOI + o I-frame recebido no stdin
@@ -528,10 +530,119 @@ def test_frame_requires_login(client, frame_camera):
     assert client.get("/api/frame", query_string={"ts": "2024-05-10 14:35:00"}).status_code == 401
 
 
+def _expire_day_cache():
+    for key, (fetched, data) in list(app_module._day_cache.items()):
+        app_module._day_cache[key] = (fetched - app_module.DAY_CACHE_TTL - 1, data)
+
+
+def test_frame_uses_expired_day_listing_when_file_is_in_it(auth_client, frame_camera):
+    # Um arquivo já listado não muda: relistar o dia (~3,5 s na câmera) a cada foto
+    # depois de 10 min só deixava as fotos lentas
+    auth_client.get("/api/recordings?date=2024-05-10")
+    _expire_day_cache()
+
+    resp = auth_client.get("/api/frame", query_string={"ts": "2024-05-10 14:35:00"})
+
+    assert resp.status_code == 200
+    assert StreamingFake.searches == 1
+
+
+def test_thumb_uses_expired_day_listing_when_photo_is_in_it(auth_client, picture_camera):
+    auth_client.get("/api/recordings?date=2024-05-10")
+    _expire_day_cache()
+
+    resp = auth_client.get("/api/thumb", query_string={"ts": "2024-05-10 14:50:03"})
+
+    assert resp.status_code == 200
+    assert StreamingFake.searches == 1
+
+
+def test_frame_waits_while_a_stream_is_starting(auth_client, frame_camera):
+    # Quem tocou no card quer o vídeo: a foto só usa a câmera depois que ele começou
+    result = {}
+
+    def get_frame():
+        result["resp"] = auth_client.get("/api/frame", query_string={"ts": "2024-05-10 14:35:00"})
+
+    with app_module._stream_starting():
+        t = threading.Thread(target=get_frame)
+        t.start()
+        t.join(0.3)
+        downloads_while_starting = FrameFake.downloads
+    t.join(5)
+
+    assert downloads_while_starting == 0
+    assert result["resp"].status_code == 200
+    assert FrameFake.downloads == 1
+
+
+def test_stream_marks_itself_as_starting_until_first_frame(auth_client, fake_camera):
+    seen = []
+    real_begin = app_module.RecordingStream.begin
+
+    def begin(self):
+        seen.append(app_module._streams_starting)
+        real_begin(self)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(app_module.RecordingStream, "begin", begin)
+        resp = auth_client.get("/api/stream?start=2024-05-10 14:37:00")
+
+    assert resp.status_code == 200
+    assert seen == [1]
+    assert app_module._streams_starting == 0
+
+
+def _spy_timeouts(monkeypatch, fake):
+    timeouts = []
+    real_init = fake.__init__
+
+    def init(self, host, *args, **kwargs):
+        timeouts.append(kwargs.get("timeout"))
+        real_init(self, host)
+
+    monkeypatch.setattr(fake, "__init__", init)
+    return timeouts
+
+
+def test_frame_gives_up_on_a_busy_camera_sooner(auth_client, frame_camera, monkeypatch):
+    # Com um vídeo baixando, a câmera às vezes não responde à foto: 10 s presos
+    # seguravam a fila inteira de fotos
+    timeouts = _spy_timeouts(monkeypatch, FrameFake)
+
+    auth_client.get("/api/frame", query_string={"ts": "2024-05-10 14:35:00"})
+
+    assert timeouts[-1] == app_module.PHOTO_CAMERA_TIMEOUT <= 4
+
+
+def test_thumb_gives_up_on_a_busy_camera_sooner(auth_client, picture_camera, monkeypatch):
+    timeouts = _spy_timeouts(monkeypatch, PictureFake)
+
+    auth_client.get("/api/thumb", query_string={"ts": "2024-05-10 14:50:03"})
+
+    assert timeouts[-1] == app_module.PHOTO_CAMERA_TIMEOUT <= 4
+
+
+def test_frame_decodes_outside_the_camera_lock(auth_client, frame_camera, monkeypatch):
+    # Decodificar leva ~1 s no servidor: enquanto isso a câmera já baixa a próxima
+    held = []
+    real_run = subprocess.run
+
+    def run(*args, **kwargs):
+        held.append(app_module._thumb_lock.locked())
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(app_module.subprocess, "run", run)
+
+    assert auth_client.get("/api/frame", query_string={"ts": "2024-05-10 14:35:00"}).status_code == 200
+    assert held == [False]
+
+
 def test_frame_cmd_decodes_one_hevc_frame_to_jpeg_like_camera_photos():
     cmd = app_module._frame_cmd()
 
-    assert cmd[:3] == ["nice", "-n", "10"]
+    # nice 19: abaixo da conversão H.264 do PC (nice 10), que precisa de tempo real
+    assert cmd[:3] == ["nice", "-n", "19"]
     assert cmd[cmd.index("-f") + 1] == "hevc"
     assert cmd[cmd.index("-frames:v") + 1] == "1"
     assert "scale=640:720" in cmd  # mesmo tamanho das fotos de evento (duas lentes)

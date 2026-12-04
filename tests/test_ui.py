@@ -146,6 +146,36 @@ def test_cards_for_events_and_each_continuous_recording_file(auth_client):
 
 
 @needs_node
+def test_next_photo_is_from_the_card_that_appeared_last(auth_client):
+    html = index_html(auth_client)
+
+    picks = run_js(html, ["pickThumb"], """(() => {
+        const old = {_visible: true, _seen: 1}, last = {_visible: true, _seen: 3};
+        const gone = {_visible: false, _seen: 5};
+        return [pickThumb(new Set([old, last, gone]))._seen, pickThumb(new Set([gone])),
+                pickThumb(new Set())];
+    })()""")
+
+    assert picks == [3, None, None]
+
+
+def test_photos_queue_waits_for_the_video_and_limits_requests(auth_client):
+    html = index_html(auth_client)
+    pump = js_function(html, "pumpThumbs")
+
+    # cada foto nova prende uma conexão do navegador por ~2-3 s: poucas por vez
+    assert "const TL_THUMB_PARALLEL = 2;" in html
+    assert "thumbs.busy < TL_THUMB_PARALLEL" in pump
+    # vídeo pedido primeiro: nenhuma foto nova enquanto ele começa
+    assert "!videoStarting()" in pump
+    # só foto que carregou volta direto (sem fila) ao redesenhar; a que falhou
+    # (câmera ocupada) entra na fila de novo
+    load = js_function(html, "loadThumb")
+    assert "tl.loadedThumbs.add" not in load
+    assert "tl.loadedThumbs.add(t.dataset.src)" in pump
+
+
+@needs_node
 def test_cards_show_the_same_lenses_as_the_player(auth_client):
     html = index_html(auth_client)
 
