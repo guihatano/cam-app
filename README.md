@@ -11,7 +11,7 @@ Interface web leve para câmera IP **iCSee / XM (X6E-WEQ)** — visualização a
 - **Gravações** — timeline do dia, como no app iCSee:
   - régua vertical (recente em cima) com a gravação contínua e os eventos de movimento/alarme destacados; ‹ › e seletor de data para trocar de dia
   - cursor fixo com o horário: role e solte (ou toque num ponto) para tocar dali
-  - ao lado, a fila de cards dos eventos com a **foto que a câmera tira em cada evento**, hora e duração; a fila anda junto com a régua, deixando ao lado do cursor o card do horário do cursor, e também pode ser arrastada. Tocar no card toca o evento
+  - ao lado, a fila de cards dos eventos com a **foto que a câmera tira em cada evento** (nas mesmas lentes do player: uma, trocando com ⇅, ou as duas lado a lado em tela larga), hora e duração; a fila anda junto com a régua, deixando ao lado do cursor o card do horário do cursor, e também pode ser arrastada. Tocar no card toca o evento
   - a reprodução começa em ~2 s de qualquer horário e segue sozinha de um arquivo para o outro, pulando buracos; no dia de hoje, espera as gravações novas. No celular, o HEVC da câmera é só reempacotado; no PC, o servidor converte para H.264 enquanto transmite
   - velocidade 1x/2x/4x, ±30 s, foto do momento e **⬇ Baixar** o arquivo em MP4 (H.264)
 - **Login** — autenticação por sessão protegendo todas as rotas, com opção "Lembrar de mim" (30 dias)

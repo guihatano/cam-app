@@ -129,6 +129,18 @@ def test_timeline_shows_event_cards_with_camera_photo(auth_client):
 
 
 @needs_node
+def test_cards_show_the_same_lenses_as_the_player(auth_client):
+    html = index_html(auth_client)
+
+    lenses = run_js(html, ["cardLens"], "[cardLens('single', 'top'), cardLens('single', 'bottom'), "
+                                        "cardLens('side', 'top'), cardLens('stacked', 'bottom')]")
+
+    assert lenses == ["top", "bottom", "both", "both"]
+    # duas lentes lado a lado no player (tela larga): card duplo, mesma altura
+    assert '.tl-cards[data-lens="both"] .event-card { width: 256px; }' in html
+
+
+@needs_node
 def test_event_duration_uses_icsee_format(auth_client):
     html = index_html(auth_client)
 

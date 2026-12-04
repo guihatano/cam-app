@@ -320,7 +320,7 @@
     .tl-block.ev { background: #14b8a6; }
     .tl-now { position: absolute; left: 80px; right: 0; height: 0; border-top: 1px dashed #f87171; }
 
-    /* Cards de evento: foto da câmera (só a lente do player), hora e duração.
+    /* Cards de evento: foto da câmera (as mesmas lentes do player), hora e duração.
        A altura fixa entra na fila sincronizada (CARD_H no JS). */
     .event-card {
       position: absolute;
@@ -336,8 +336,15 @@
     .event-card.playing { outline: 2px solid #14b8a6; outline-offset: 1px; }
     .ev-thumb { position: absolute; inset: 0; overflow: hidden; }
     /* foto 640x720 = duas lentes 16:9 empilhadas, como as .feed do ao vivo */
+    /* (duas <img> da mesma foto: .lt mostra a lente de cima, .lb a de baixo) */
     .ev-thumb img { position: absolute; left: 0; top: 0; width: 100%; height: 200%; display: block; }
-    .tl-cards[data-lens="bottom"] .ev-thumb img { top: -100%; }
+    .ev-thumb img.lb { top: -100%; display: none; }
+    .tl-cards[data-lens="bottom"] .ev-thumb img.lt { display: none; }
+    .tl-cards[data-lens="bottom"] .ev-thumb img.lb { display: block; }
+    /* player com as duas lentes lado a lado (tela larga): card duplo, mesma altura */
+    .tl-cards[data-lens="both"] .event-card { width: 256px; }
+    .tl-cards[data-lens="both"] .ev-thumb img { width: 50%; }
+    .tl-cards[data-lens="both"] .ev-thumb img.lb { display: block; left: calc(50% + 1px); }
     .ev-thumb.no-photo {
       display: flex;
       align-items: center;
@@ -651,6 +658,7 @@
       cams.querySelectorAll('.cam').forEach(c =>
         c.classList.toggle('hidden-lens', layout === 'single' && c.dataset.cam !== selectedLens));
       lensToggle.hidden = layout !== 'single';
+      document.getElementById('tl-cards').dataset.lens = cardLens(layout, selectedLens);
       if (playerMode === 'rec') drawRecFrame();
       if (currentTab === 'recordings') layoutTimeline();
     }
@@ -661,10 +669,14 @@
     document.addEventListener('fullscreenchange', layoutLive);
     document.addEventListener('webkitfullscreenchange', layoutLive);
 
+    // Lentes nas fotos dos cards: as mesmas do player ('both' = as duas)
+    function cardLens(layout, lens) {
+      return layout === 'single' ? lens : 'both';
+    }
+
     function selectLens(name) {
       selectedLens = name;
       try { localStorage.setItem('lens', name); } catch (e) {}
-      document.getElementById('tl-cards').dataset.lens = name;  // fotos dos cards
       layoutLive();
     }
 
@@ -1474,12 +1486,16 @@
       thumb.className = 'ev-thumb';
       const noPhoto = () => { thumb.classList.add('no-photo'); thumb.textContent = '🎞'; };
       if (ev.thumb) {
-        const img = document.createElement('img');
-        img.loading = 'lazy';
-        img.alt = '';
-        img.onerror = noPhoto;
-        img.src = '/api/thumb?ts=' + encodeURIComponent(ev.thumb);
-        thumb.appendChild(img);
+        // a mesma foto duas vezes (o navegador baixa uma só): o CSS recorta cada lente
+        for (const lens of ['lt', 'lb']) {
+          const img = document.createElement('img');
+          img.className = lens;
+          img.loading = 'lazy';
+          img.alt = '';
+          img.onerror = noPhoto;
+          img.src = '/api/thumb?ts=' + encodeURIComponent(ev.thumb);
+          thumb.appendChild(img);
+        }
       } else {
         noPhoto();
       }
@@ -1687,7 +1703,6 @@
 
     tl.date = localDateStr(new Date());
     tl.dateInput.value = tl.dateInput.max = tl.date;
-    tl.cards.dataset.lens = selectedLens;  // recorte das fotos dos cards
     tl.dayNext.disabled = true;
     tlSetCursor(nowSecOfDay());
   </script>
