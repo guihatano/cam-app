@@ -281,7 +281,6 @@
       height: 300px;  /* layoutTimeline() ajusta para preencher a tela */
       overflow-y: auto;
       overscroll-behavior: contain;
-      touch-action: pan-y;  /* pinça é o zoom da régua, não da página */
       user-select: none;
       -webkit-user-select: none;
     }
@@ -395,27 +394,6 @@
       z-index: 2;
     }
     .tl-msg:empty { display: none; }
-    .tl-zoom {
-      position: absolute;
-      right: 8px;
-      top: 50%;
-      transform: translateY(-50%);
-      z-index: 4;
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-      padding: 6px;
-      border-radius: 24px;
-      background: rgba(28, 28, 28, 0.85);
-    }
-    .tl-zoom button {
-      width: 40px;
-      height: 40px;
-      padding: 0;
-      border-radius: 50%;
-      font-size: 1.3rem;
-      line-height: 1;
-    }
 
     /* Controles próprios do player (o nativo confunde com o tempo = segundo do dia) */
     .pb-clock {
@@ -566,11 +544,6 @@
       </div>
       <div class="tl-cursor" id="tl-cursor"><span id="tl-cursor-time">--:--:--</span></div>
       <div class="tl-msg" id="tl-msg"></div>
-      <!-- Zoom da régua (também por pinça) -->
-      <div class="tl-zoom">
-        <button id="zoom-in" title="Aproximar">+</button>
-        <button id="zoom-out" title="Afastar">−</button>
-      </div>
     </div>
   </div>
 
@@ -1266,8 +1239,6 @@
     const TL_CURSOR_AT = 0.3;  // posição do cursor (fração da altura visível)
     const TL_SETTLE_MS = 400;  // rolagem parada por esse tempo = escolher o horário
     const CARD_H = 72, CARD_GAP = 8;  // altura do .event-card (CSS) e folga entre cards
-    const ZOOM_PX_PER_HOUR = [60, 180, 600, 1800];  // níveis de zoom da régua
-    const ZOOM_DEFAULT = 1;
     const tl = {
       el: document.getElementById('timeline'),
       inner: document.getElementById('tl-inner'),
@@ -1281,9 +1252,7 @@
       dateInput: document.getElementById('rec-date'),
       dayLabel: document.getElementById('day-label'),
       dayNext: document.getElementById('day-next'),
-      zoom: ZOOM_DEFAULT,    // índice em ZOOM_PX_PER_HOUR
-      pxPerSec: ZOOM_PX_PER_HOUR[ZOOM_DEFAULT] / 3600,
-      pinch: null,           // distância inicial entre os dedos durante a pinça
+      pxPerSec: 180 / 3600,  // 180 px por hora
       cursorOffset: 0,       // px do topo visível da timeline até o cursor
       date: null,            // dia mostrado ("YYYY-MM-DD")
       loaded: false,         // o dia mostrado já veio da câmera
@@ -1372,18 +1341,6 @@
       return within - cardH < gap / 2 ? k * slot + cardH : (k + 1) * slot;
     }
 
-    // Intervalo entre rótulos da régua (s): o menor que deixa >= 100 px entre eles
-    function labelStep(pxPerHour) {
-      return [300, 900, 3600, 7200].find(step => step * pxPerHour / 3600 >= 100) || 7200;
-    }
-
-    // Pinça: +1 nível ao abrir os dedos 1,4x, -1 ao fechar 1,4x, senão 0
-    function pinchStep(ratio) {
-      if (ratio >= 1.4) return 1;
-      if (ratio <= 1 / 1.4) return -1;
-      return 0;
-    }
-
     // Posição vertical de um horário dentro do .tl-day (recente em cima)
     function tlY(sec) {
       return (DAY_SEC - sec) * tl.pxPerSec;
@@ -1441,26 +1398,15 @@
       tl.cardsInner.style.height = (n ? n * (CARD_H + CARD_GAP) - CARD_GAP : 0) + h + 'px';
     }
 
-    // Régua (horas, blocos, agora) e fila de cards
+    // Desenha horas, blocos de gravação e o marcador de agora
     function tlRender() {
-      tlRenderRuler();
-      tlRenderCards();
-      tlSizeInner();
-      // a fila mudou: realinha com o cursor (se o usuário não está rolando)
-      if (!tl.touching && !tl.userScrolling) tl.cards.scrollTop = tlListOffset(tl.cursorSec);
-    }
-
-    // Desenha rótulos de hora (espaçados conforme o zoom), blocos de gravação e
-    // o marcador de agora
-    function tlRenderRuler() {
       const frag = document.createDocumentFragment();
-      const step = labelStep(tl.pxPerSec * 3600);
-      for (let sec = 0; sec < DAY_SEC; sec += step) {
+      for (let h = 0; h < 24; h++) {
         const line = document.createElement('div');
         line.className = 'tl-hour';
-        line.style.top = tlY(sec) + 'px';
+        line.style.top = tlY(h * 3600) + 'px';
         const label = document.createElement('span');
-        label.textContent = fmtClock(sec).slice(0, 5);
+        label.textContent = String(h).padStart(2, '0') + ':00';
         line.appendChild(label);
         frag.appendChild(line);
       }
@@ -1483,21 +1429,11 @@
         frag.appendChild(now);
       }
       tl.day.replaceChildren(frag);
-      tl.day.style.height = DAY_SEC * tl.pxPerSec + 'px';
-      tlUpdateNow();
-    }
-
-    // Muda o nível de zoom mantendo o horário sob o cursor (sem tocar nada)
-    function tlSetZoom(level) {
-      level = Math.min(Math.max(level, 0), ZOOM_PX_PER_HOUR.length - 1);
-      document.getElementById('zoom-in').disabled = level === ZOOM_PX_PER_HOUR.length - 1;
-      document.getElementById('zoom-out').disabled = level === 0;
-      if (level === tl.zoom) return;
-      tl.zoom = level;
-      tl.pxPerSec = ZOOM_PX_PER_HOUR[level] / 3600;
-      tlRenderRuler();
+      tlRenderCards();
       tlSizeInner();
-      tl.el.scrollTop = tlY(tl.cursorSec);
+      tlUpdateNow();
+      // a fila mudou: realinha com o cursor (se o usuário não está rolando)
+      if (!tl.touching && !tl.userScrolling) tl.cards.scrollTop = tlListOffset(tl.cursorSec);
     }
 
     // Fila de cards, do evento mais recente para o mais antigo
@@ -1658,7 +1594,7 @@
     // Rolagem do usuário numa coluna: a outra acompanha pelo horário do cursor.
     // A rolagem que o código faz na outra coluna cai aqui e é ignorada.
     function tlOnScroll(src) {
-      if (!tl.userScrolling || tl.master !== src || tl.pinch !== null) return;
+      if (!tl.userScrolling || tl.master !== src) return;
       if (src === 'ruler') {
         tlSetCursor(DAY_SEC - tl.el.scrollTop / tl.pxPerSec);
         tl.cards.scrollTop = tlListOffset(tl.cursorSec);
@@ -1687,36 +1623,6 @@
     window.addEventListener('touchend', tlRelease);
     window.addEventListener('touchcancel', tlRelease);
     window.addEventListener('mouseup', tlRelease);
-
-    // Zoom: botões e pinça (dois dedos na timeline). Nenhum dos dois toca nada.
-    document.getElementById('zoom-in').addEventListener('click', () => tlSetZoom(tl.zoom + 1));
-    document.getElementById('zoom-out').addEventListener('click', () => tlSetZoom(tl.zoom - 1));
-    const tlWrap = tl.el.parentElement;
-    const fingerDist = t => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
-    tlWrap.addEventListener('touchstart', (e) => {
-      if (e.touches.length !== 2) return;
-      tl.pinch = fingerDist(e.touches);
-      tl.moved = false;
-      clearTimeout(tl.settleTimer);
-    }, { passive: true });
-    tlWrap.addEventListener('touchmove', (e) => {
-      if (tl.pinch === null || e.touches.length !== 2) return;
-      if (e.cancelable) e.preventDefault();
-      const d = fingerDist(e.touches);
-      const step = pinchStep(d / tl.pinch);
-      if (step) {
-        tlSetZoom(tl.zoom + step);
-        tl.pinch = d;  // cada nível recomeça da distância atual
-      }
-    }, { passive: false });
-    function tlPinchEnd(e) {
-      if (tl.pinch === null || e.touches.length >= 2) return;
-      tl.pinch = null;
-      tl.moved = false;
-      tlScrollTo(tl.cursorSec);  // desfaz qualquer arrasto com dois dedos
-    }
-    tlWrap.addEventListener('touchend', tlPinchEnd);
-    tlWrap.addEventListener('touchcancel', tlPinchEnd);
 
     // Toque num card (sem rolar): toca o evento desde o início
     tl.cards.addEventListener('click', (e) => {

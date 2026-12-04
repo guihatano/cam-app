@@ -26,7 +26,7 @@ No cam-app, antes desta mudança:
   - Régua com horas à esquerda, **mais recente em cima**. Uma faixa vertical clara onde há gravação contínua e escura (teal) nos eventos de movimento/alarme.
   - **Cursor fixo** com o horário escrito. Rolar a régua (rolagem nativa do celular) passa o tempo por baixo do cursor; ao parar de rolar, toca dali. Tocar num ponto da régua toca daquele horário.
   - Durante a reprodução, a régua rola sozinha para o cursor acompanhar o horário que está tocando.
-  - **Zoom** com botões + / − e pinça.
+  - Escala fixa (180 px por hora, rótulo a cada hora). O zoom por botões + / − e pinça foi feito e retirado por decisão do usuário em 2026-12-03: só mudava a régua (os cards têm tamanho fixo), confundia e não fazia falta.
 - **Cards de evento** à direita da régua, numa **fila sincronizada** com ela (como no iCSee; decisão do usuário em 2026-12-03, depois de testar os cards empurrados e o agrupamento "+N"): a régua e a fila rolam cada uma por si, a coluna arrastada manda e a outra acompanha, e o card ao lado do cursor é sempre o do horário do cursor (dentro do card, topo = fim do evento e base = início; a folga entre cards = tempo sem eventos):
   - Um card por **evento de movimento/alarme**. Arquivos `[M]`/`[A]` colados (folga ≤ 2 s) viram um evento só.
   - O card mostra a **foto que a própria câmera tira no evento** (JPG no cartão SD, 640×720 com as duas lentes), recortada na mesma lente do player, com hora de início e duração (`18:34:40  0'54"`).
@@ -171,7 +171,7 @@ app.py                     → /api/recordings com events (+ lista de fotos no c
 xmeye.py                   → busca paginada genérica por tipo (h264/jpg); download de foto
                              que para no fim do JPEG (timestamp/corte/disconnect já entregues)
 templates/index.html       → player único sticky (ao vivo + gravação em canvas por lente),
-                             barra de ações, abas, timeline vertical, cards, zoom, extras
+                             barra de ações, abas, timeline vertical, cards, extras
 tests/test_recordings.py   → events, /api/thumb, cache, download=1 (stream já coberto)
 tests/test_xmeye.py        → busca paginada por tipo, download de foto
 tests/test_ui.py           → smoke dos elementos e node --check
@@ -220,7 +220,7 @@ def group_events(recordings, pictures, gap=2):
   4. Rolar a régua e soltar: toca do horário sob o cursor.
   5. Deixar tocar passando de um arquivo para o próximo: sem ação manual, sem travar mais de 2 s. O cursor acompanha.
   6. Após 10 min tocando, cursor bate com o OSD com diferença ≤ 2 s.
-  7. Zoom + / − e pinça; ‹ › trocam o dia.
+  7. ‹ › trocam o dia.
   8. 2x e 4x sem travar continuamente; ±30 s; snapshot baixa um JPEG da lente; "⬇ Baixar" baixa o MP4.
   9. "● Ao vivo" volta ao ao vivo.
   10. Trocar de horário 5 vezes seguidas e conferir no servidor que não sobram `ffmpeg` nem conexões com a câmera (`pgrep -a -x ffmpeg`, `ss -tn | grep 34567`).
@@ -259,7 +259,7 @@ def group_events(recordings, pictures, gap=2):
 5. No Chrome do Android, escolher um horário (card, toque na régua ou fim da rolagem) começa a reprodução em **≤ 5 s**, a partir de um quadro no máximo 5 s antes do horário escolhido.
 6. Reprodução passa de um arquivo para o próximo sem ação do usuário e sem travar mais de 2 s. Buracos são pulados até o próximo trecho do mesmo dia.
 7. Cursor acompanha a reprodução, com diferença ≤ 2 s em relação ao OSD após 10 min.
-8. Zoom + / − e pinça. ‹ › troca o dia.
+8. ‹ › troca o dia.
 9. 1x/2x/4x, ±30 s, snapshot e "⬇ Baixar" funcionam.
 10. `/api/recordings` devolve `type` e `events`. `/api/thumb` serve a foto com cache em disco e nunca aceita nome de arquivo.
 11. Streaming não transcoda e não escreve em disco. Após fechar a aba ou trocar de horário, o servidor encerra ffmpeg e conexão DVRIP em ≤ 5 s.

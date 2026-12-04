@@ -99,7 +99,7 @@
     Size: M
     Risk: M
 
-- [x] T-012: Adicionar zoom na timeline vertical por botões e pinça
+- [x] T-012: Adicionar zoom na timeline vertical por botões e pinça — feito e depois retirado por decisão do usuário (2026-12-03): só mudava a régua, os cards não acompanham; confundia
     Precisão para escolher o horário. Em `templates/index.html`: níveis de escala `ZOOM_PX_PER_HOUR = [60, 180, 600, 1800]` (padrão 180), botões `id="zoom-in"` (+) e `id="zoom-out"` (−) flutuando à direita da timeline (como no iCSee), desabilitados nos extremos. Ao mudar o nível, recalcular altura interna, blocos, rótulos (60 px/h: a cada 2 h; 180: 1 h; 600: 15 min; 1800: 5 min), cards (reposicionados com o empurrão) e restaurar o `scrollTop` para o mesmo horário sob o cursor (sem disparar seleção). Pinça: com dois toques no container, razão da distância ≥ 1,4 sobe um nível e ≤ 1/1,4 desce um, reiniciando a base a cada passo, com `preventDefault` para não dar zoom na página; pinça não dispara reprodução. Em `tests/test_ui.py`: `GET /` tem `id="zoom-in"` e `id="zoom-out"`.
     Acceptance: testes passam; no Chrome headless, + e − mudam o espaçamento das horas mantendo o horário do cursor (antes/depois iguais) e sem disparar `/api/stream`; no celular, pinça aproxima/afasta.
     Verification: venv/bin/python -m pytest -q

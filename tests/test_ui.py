@@ -216,32 +216,6 @@ def test_gap_in_recording_is_skipped(auth_client):
     assert target(99.99) is None    # arredondamento no início do trecho
 
 
-def test_timeline_has_zoom_buttons(auth_client):
-    html = index_html(auth_client)
-
-    assert 'id="zoom-in"' in html
-    assert 'id="zoom-out"' in html
-    assert "ZOOM_PX_PER_HOUR = [60, 180, 600, 1800]" in html
-
-
-@needs_node
-def test_ruler_labels_get_denser_with_zoom(auth_client):
-    html = index_html(auth_client)
-
-    steps = run_js(html, ["labelStep"], "[60, 180, 600, 1800].map(labelStep)")
-
-    assert steps == [7200, 3600, 900, 300]  # 2 h, 1 h, 15 min, 5 min
-
-
-@needs_node
-def test_pinch_changes_one_level_per_step(auth_client):
-    html = index_html(auth_client)
-
-    steps = run_js(html, ["pinchStep"], "[1.0, 1.39, 1.4, 2.5, 0.72, 1 / 1.4, 0.3].map(pinchStep)")
-
-    assert steps == [0, 0, 1, 1, 0, -1, -1]
-
-
 def test_recording_bar_has_speed_skip_and_snapshot(auth_client):
     html = index_html(auth_client)
     bar = html[html.index('id="rec-actions"'):html.index('class="tabs"')]
