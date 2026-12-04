@@ -32,6 +32,7 @@ No cam-app, antes desta mudança:
   - O card mostra a **foto que a própria câmera tira no evento** (JPG no cartão SD, 640×720 com as duas lentes), recortada na mesma lente do player, com hora de início e duração (`18:34:40  0'54"`).
   - Tocar no card toca a gravação a partir do início do evento.
   - Evento sem foto mostra um placeholder.
+  - **Cards da gravação contínua** (decisão do usuário em 2026-12-04, para ficar igual ao iCSee): um card por arquivo regular, com o **1º quadro do vídeo** como foto (o cartão só tem JPG dos eventos). O servidor gera em `/api/frame?ts=<início do arquivo>`: arquivo resolvido pela lista da câmera, baixa só o 1º I-frame (~140 KB) e decodifica um quadro com `nice` (~0,2 s de CPU no x86, ~1 s no A53), cache em `recordings/thumbs/<horário>_v.jpg` (~70 KB). Card de evento tem uma faixa teal. A foto só é pedida quando o card fica 300 ms na tela, então rolar o dia não enfileira centenas de fotos.
 - **Reprodução a partir do ponto escolhido em até 5 s**, por streaming: o servidor só **reempacota** o HEVC da câmera em MP4 fragmentado (`ffmpeg -c copy`, sem transcodar) e o Chrome do Android decodifica HEVC por hardware. *(Já entregue na 1ª fatia.)*
 - **Avanço contínuo:** ao fim de um arquivo, segue sozinho para o próximo, pulando buracos sem gravação até o próximo trecho gravado do mesmo dia.
 - **"⬇ Baixar este trecho":** baixa o arquivo que está tocando pelo fluxo antigo (`/playback`, MP4 H.264 em cache em `recordings/`), para salvar/compartilhar.

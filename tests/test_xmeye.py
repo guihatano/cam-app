@@ -235,3 +235,32 @@ def test_download_picture_without_jpeg_returns_none():
     assert client.download_picture("/idea1/x.jpg", "2026-12-02 14:30:00",
                                    "2026-12-02 14:30:00", idle_timeout=3) is None
     peer.close()
+
+
+def test_download_first_iframe_returns_it_without_idle_wait():
+    client = XMEyeClient("camera-falsa")
+    ours, peer = socket.socketpair()
+    client._sock = ours
+    iframe = nal("VPS") + nal("SPS") + nal("PPS") + nal("IDR")
+    raw = (xm_pframe(nal("P-orfao")) + xm_audio(b"aud")
+           + xm_iframe(datetime(2026, 12, 3, 19, 0, 0), iframe) + xm_pframe(nal("P1")))
+    _camera_with(peer, [raw[:25], raw[25:]])  # cortado entre pacotes; câmera não fecha
+
+    t0 = time.monotonic()
+    data = client.download_first_iframe("/idea0/x.h264", "2026-12-03 19:00:00",
+                                        "2026-12-03 19:05:00", idle_timeout=3)
+
+    assert data == iframe
+    assert time.monotonic() - t0 < 1
+    peer.close()
+
+
+def test_download_first_iframe_without_iframe_returns_none():
+    client = XMEyeClient("camera-falsa")
+    ours, peer = socket.socketpair()
+    client._sock = ours
+    _camera_with(peer, [xm_pframe(nal("P"))], then_ctrl=True)
+
+    assert client.download_first_iframe("/idea0/x.h264", "2026-12-03 19:00:00",
+                                        "2026-12-03 19:05:00", idle_timeout=3) is None
+    peer.close()

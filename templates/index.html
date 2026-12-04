@@ -334,6 +334,16 @@
       cursor: pointer;
     }
     .event-card.playing { outline: 2px solid #14b8a6; outline-offset: 1px; }
+    /* evento de movimento/alarme: faixa da cor dos eventos na régua */
+    .event-card.ev::after {
+      content: '';
+      position: absolute;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      width: 4px;
+      background: #14b8a6;
+    }
     .ev-thumb { position: absolute; inset: 0; overflow: hidden; }
     /* foto 640x720 = duas lentes 16:9 empilhadas, como as .feed do ao vivo */
     /* (duas <img> da mesma foto: .lt mostra a lente de cima, .lb a de baixo) */
@@ -1282,10 +1292,11 @@
       date: null,            // dia mostrado ("YYYY-MM-DD")
       loaded: false,         // o dia mostrado já veio da câmera
       recordings: [],
-      events: [],            // eventos de movimento (cards)
+      items: [],             // cards: eventos e arquivos da gravação contínua (cardItems)
       cardSpans: [],         // [início, fim] de cada card da fila (mais recente primeiro)
-      cardEls: [],           // índice do evento -> card
-      playingEvent: -1,      // índice do evento tocando (card destacado)
+      cardEls: [],           // índice do item -> card
+      playingEvent: -1,      // índice do item tocando (card destacado)
+      loadedThumbs: new Set(),  // fotos já carregadas: ao redesenhar, aparecem na hora
       master: null,          // coluna que o usuário está rolando: 'ruler' | 'cards'
       load: 0,               // incrementa a cada carga; respostas velhas são ignoradas
       cursorSec: 0,          // horário sob o cursor (segundo do dia)
@@ -1461,16 +1472,54 @@
       if (!tl.touching && !tl.userScrolling) tl.cards.scrollTop = tlListOffset(tl.cursorSec);
     }
 
-    // Fila de cards, do evento mais recente para o mais antigo
+    // Cards da fila, do mais antigo ao mais recente, como no iCSee: um por evento de
+    // movimento/alarme (com a foto que a câmera tirou) e um por arquivo da gravação
+    // contínua (com o 1º quadro do vídeo, gerado pelo servidor)
+    function cardItems(recordings, events) {
+      const items = events.map(ev => ({ start: ev.start, end: ev.end, ev: true,
+        thumb: ev.thumb ? '/api/thumb?ts=' + encodeURIComponent(ev.thumb) : null }));
+      for (const r of recordings) {
+        if (r.type === 'M' || r.type === 'A') continue;  // já estão nos eventos
+        items.push({ start: r.start, end: r.end, ev: false,
+          thumb: '/api/frame?ts=' + encodeURIComponent(r.start) });
+      }
+      return items.sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
+    }
+
+    // Foto do card só depois que ele fica TL_THUMB_DELAY_MS na tela: rolar o dia
+    // inteiro não pede centenas de fotos (as da gravação contínua o servidor gera
+    // uma por vez, ~2-4 s cada na primeira vez)
+    const TL_THUMB_DELAY_MS = 300;
+    const thumbObserver = new IntersectionObserver((entries) => {
+      for (const e of entries) {
+        clearTimeout(e.target._thumbTimer);
+        if (e.isIntersecting) e.target._thumbTimer = setTimeout(() => loadThumb(e.target), TL_THUMB_DELAY_MS);
+      }
+    }, { root: tl.cards, rootMargin: '40px 0px' });
+
+    function loadThumb(thumb) {
+      thumbObserver.unobserve(thumb);
+      thumb.querySelectorAll('img').forEach(img => { img.src = img.dataset.src; });
+      tl.loadedThumbs.add(thumb.dataset.src);
+    }
+
+    // Fila de cards, do mais recente para o mais antigo
     function tlRenderCards() {
-      const spans = tl.events.map(recSpan);
-      const order = tl.events.map((ev, i) => i).filter(i => spans[i]).reverse();
+      thumbObserver.disconnect();
+      const spans = tl.items.map(recSpan);
+      // a fila sincronizada precisa de cards sem sobreposição
+      for (let i = 0, prev = -1; i < spans.length; i++) {
+        if (!spans[i]) continue;
+        if (prev >= 0 && spans[prev][1] > spans[i][0]) spans[prev] = [spans[prev][0], Math.max(spans[i][0], spans[prev][0] + 1)];
+        prev = i;
+      }
+      const order = tl.items.map((it, i) => i).filter(i => spans[i]).reverse();
       tl.cardSpans = order.map(i => spans[i]);
       tl.cardEls = [];
       tl.playingEvent = -1;
       const frag = document.createDocumentFragment();
       order.forEach((i, k) => {
-        const card = eventCard(tl.events[i], i, spans[i], k * (CARD_H + CARD_GAP));
+        const card = eventCard(tl.items[i], i, spans[i], k * (CARD_H + CARD_GAP));
         tl.cardEls[i] = card;
         frag.appendChild(card);
       });
@@ -1479,7 +1528,7 @@
 
     function eventCard(ev, i, span, top) {
       const card = document.createElement('div');
-      card.className = 'event-card';
+      card.className = 'event-card' + (ev.ev ? ' ev' : '');
       card.dataset.i = i;
       card.style.top = top + 'px';
       const thumb = document.createElement('div');
@@ -1487,15 +1536,17 @@
       const noPhoto = () => { thumb.classList.add('no-photo'); thumb.textContent = '🎞'; };
       if (ev.thumb) {
         // a mesma foto duas vezes (o navegador baixa uma só): o CSS recorta cada lente
+        thumb.dataset.src = ev.thumb;
         for (const lens of ['lt', 'lb']) {
           const img = document.createElement('img');
           img.className = lens;
-          img.loading = 'lazy';
           img.alt = '';
           img.onerror = noPhoto;
-          img.src = '/api/thumb?ts=' + encodeURIComponent(ev.thumb);
+          img.dataset.src = ev.thumb;
           thumb.appendChild(img);
         }
+        if (tl.loadedThumbs.has(ev.thumb)) loadThumb(thumb);
+        else thumbObserver.observe(thumb);
       } else {
         noPhoto();
       }
@@ -1510,10 +1561,10 @@
       return card;
     }
 
-    // Destaca o card do evento que está tocando (a reprodução começa até 5 s
-    // antes do pedido, no I-frame)
+    // Destaca o card que está tocando (a reprodução começa até 5 s antes do
+    // pedido, no I-frame)
     function tlMarkPlaying(sec) {
-      const i = sec == null ? -1 : tl.events.findIndex(ev => {
+      const i = sec == null ? -1 : tl.items.findIndex(ev => {
         const s = recSpan(ev);
         return s && sec >= s[0] - 5 && sec < s[1];
       });
@@ -1537,7 +1588,7 @@
       const today = localDateStr(new Date());
       if (date !== tl.date) {
         tl.recordings = [];
-        tl.events = [];
+        tl.items = [];
         tl.loaded = false;
       }
       tl.date = date;
@@ -1576,7 +1627,7 @@
 
     function tlSetData(data) {
       tl.recordings = data.recordings || [];
-      tl.events = data.events || [];
+      tl.items = cardItems(tl.recordings, data.events || []);
       tl.loaded = true;
       tlRender();
       tl.msg.textContent = tl.recordings.length ? '' : 'Nenhuma gravação nesta data';
@@ -1653,13 +1704,13 @@
     window.addEventListener('touchcancel', tlRelease);
     window.addEventListener('mouseup', tlRelease);
 
-    // Toque num card (sem rolar): toca o evento desde o início
+    // Toque num card (sem rolar): toca o evento ou arquivo desde o início
     tl.cards.addEventListener('click', (e) => {
       const card = e.target.closest('.event-card');
       if (tl.moved || !card) return;
       clearTimeout(tl.settleTimer);
       tl.userScrolling = false;
-      const ev = tl.events[+card.dataset.i];
+      const ev = tl.items[+card.dataset.i];
       const span = ev && recSpan(ev);
       if (!span) return;
       tlScrollTo(span[0]);

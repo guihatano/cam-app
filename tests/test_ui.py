@@ -123,9 +123,26 @@ def test_timeline_shows_event_cards_with_camera_photo(auth_client):
 
     assert ".event-card {" in html
     assert "/api/thumb?ts=" in html
-    assert 'loading="lazy"' in html or "loading = 'lazy'" in html
+    # a foto só é pedida quando o card fica um instante na tela (não ao rolar o dia todo)
+    assert "new IntersectionObserver(" in html
     # a foto tem as duas lentes empilhadas: o card mostra a lente do player
     assert '[data-lens="bottom"]' in html
+
+
+@needs_node
+def test_cards_for_events_and_each_continuous_recording_file(auth_client):
+    html = index_html(auth_client)
+    recs = ("[{start: '2026-12-03 10:00:00', end: '2026-12-03 10:05:00', type: 'R'},"
+            " {start: '2026-12-03 10:05:00', end: '2026-12-03 10:06:00', type: 'M'},"
+            " {start: '2026-12-03 10:06:00', end: '2026-12-03 10:10:00', type: 'R'}]")
+    evs = "[{start: '2026-12-03 10:05:00', end: '2026-12-03 10:06:00', type: 'M', thumb: '2026-12-03 10:05:02'}]"
+
+    items = run_js(html, ["cardItems"], f"cardItems({recs}, {evs})")
+
+    assert [(i["start"][11:], i["ev"]) for i in items] == [("10:00:00", False), ("10:05:00", True),
+                                                          ("10:06:00", False)]
+    assert items[0]["thumb"] == "/api/frame?ts=2026-12-03%2010%3A00%3A00"
+    assert items[1]["thumb"] == "/api/thumb?ts=2026-12-03%2010%3A05%3A02"
 
 
 @needs_node

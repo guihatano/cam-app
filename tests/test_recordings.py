@@ -466,6 +466,78 @@ def test_thumb_requires_login(client, picture_camera):
     assert client.get("/api/thumb", query_string={"ts": "2024-05-10 14:50:03"}).status_code == 401
 
 
+# ── Foto dos cards da gravação contínua: 1º quadro do arquivo ─────────────────
+
+class FrameFake(StreamingFake):
+    downloads = 0
+    iframe = nal("VPS") + nal("IDR")
+
+    def download_first_iframe(self, filename, start, end, idle_timeout=4):
+        FrameFake.downloads += 1
+        assert (filename, start) == (STREAM_FILES[1]["FileName"], STREAM_FILES[1]["BeginTime"])
+        return self.iframe
+
+
+@pytest.fixture
+def frame_camera(monkeypatch, tmp_path):
+    FrameFake.downloads = 0
+    FrameFake.iframe = nal("VPS") + nal("IDR")
+    monkeypatch.setattr(app_module, "XMEyeClient", FrameFake)
+    monkeypatch.setattr(app_module, "THUMBS_DIR", str(tmp_path / "thumbs"))
+    # decodificação falsa: "JPEG" = SOI + o I-frame recebido no stdin
+    monkeypatch.setattr(app_module, "_frame_cmd", lambda: ["sh", "-c", "printf '\\377\\330'; exec cat"])
+    return tmp_path / "thumbs"
+
+
+def test_frame_decodes_first_iframe_once_and_caches_on_disk(auth_client, frame_camera):
+    first = auth_client.get("/api/frame", query_string={"ts": "2024-05-10 14:35:00"})
+    second = auth_client.get("/api/frame", query_string={"ts": "2024-05-10 14:35:00"})
+
+    assert first.status_code == 200
+    assert first.mimetype == "image/jpeg"
+    assert first.get_data() == b"\xff\xd8" + FrameFake.iframe
+    assert "immutable" in first.headers["Cache-Control"]
+    assert second.get_data() == first.get_data()
+    assert FrameFake.downloads == 1
+    # nome próprio: não colide com a foto de evento do mesmo segundo
+    assert (frame_camera / "2024-05-10_14-35-00_v.jpg").exists()
+
+
+def test_frame_only_for_the_start_of_a_listed_file(auth_client, frame_camera):
+    resp = auth_client.get("/api/frame", query_string={"ts": "2024-05-10 14:36:00"})
+
+    assert resp.status_code == 404
+    assert FrameFake.downloads == 0
+
+
+@pytest.mark.parametrize("ts", ["", "xx", "2024-05-10", "../../etc/passwd"])
+def test_frame_invalid_ts(auth_client, frame_camera, ts):
+    assert auth_client.get("/api/frame", query_string={"ts": ts}).status_code == 400
+
+
+def test_frame_without_iframe_from_camera_is_502_and_not_cached(auth_client, frame_camera):
+    FrameFake.iframe = None
+
+    resp = auth_client.get("/api/frame", query_string={"ts": "2024-05-10 14:35:00"})
+
+    assert resp.status_code == 502
+    assert not (frame_camera / "2024-05-10_14-35-00_v.jpg").exists()
+
+
+def test_frame_requires_login(client, frame_camera):
+    assert client.get("/api/frame", query_string={"ts": "2024-05-10 14:35:00"}).status_code == 401
+
+
+def test_frame_cmd_decodes_one_hevc_frame_to_jpeg_like_camera_photos():
+    cmd = app_module._frame_cmd()
+
+    assert cmd[:3] == ["nice", "-n", "10"]
+    assert cmd[cmd.index("-f") + 1] == "hevc"
+    assert cmd[cmd.index("-frames:v") + 1] == "1"
+    assert "scale=640:720" in cmd  # mesmo tamanho das fotos de evento (duas lentes)
+    assert cmd[-1] == "pipe:1"
+
+
 def _fake_mp4(tmp_path, monkeypatch):
     mp4 = tmp_path / "2026-12-03_14-35-00.mp4"
     mp4.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64)

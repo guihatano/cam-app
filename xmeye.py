@@ -197,6 +197,29 @@ class XMEyeClient:
             jpeg = bytes(buf[soi:eoi + 2]) if 0 <= soi < eoi else b""
         return jpeg if jpeg.startswith(b"\xff\xd8") else None
 
+    def download_first_iframe(self, filename, start, end, idle_timeout=4):
+        """Baixa só o 1º I-frame do arquivo e devolve o Annex-B dele (VPS/SPS/PPS +
+        IDR), ou None. Serve para gerar a foto dos arquivos sem foto de evento.
+
+        Para assim que o I-frame chega inteiro (~140 KB, < 1 s), sem esperar o resto
+        do arquivo nem o idle-timeout de fim.
+        """
+        buf = bytearray()
+        found = []
+
+        def on_data(chunk):
+            buf.extend(chunk)
+            frame = first_iframe(buf)
+            if frame is not None:
+                found.append(frame)
+                raise _PictureDone()
+
+        try:
+            self.download_recording(filename, start, end, on_data, idle_timeout=idle_timeout)
+        except _PictureDone:
+            pass
+        return found[0] if found else None
+
     def _recv_header(self):
         raw = _recv_all(self._sock, HEADER_SIZE)
         _, _, _, _, session, _, _, _, msg_id, length = struct.unpack(HEADER_FMT, raw)
@@ -265,6 +288,22 @@ def parse_iframe_ts(buf, offset=0):
                         (v >> 12) & 0x1F, (v >> 6) & 0x3F, v & 0x3F)
     except ValueError:
         return None
+
+
+def first_iframe(buf):
+    """Payload (Annex-B) do primeiro I-frame XM (0xFC) completo em ``buf``, ou None.
+
+    Procurar 00 00 01 FC direto é seguro: dentro do vídeo H.264/H.265 a sequência
+    00 00 01 só aparece como start code, e 0xFC não é um header de NAL válido
+    (o bit proibido está ligado).
+    """
+    i = buf.find(b"\x00\x00\x01\xfc")
+    if i < 0 or i + 16 > len(buf):
+        return None
+    dlen = struct.unpack_from("<I", buf, i + 12)[0]
+    if i + 16 + dlen > len(buf):
+        return None
+    return bytes(buf[i + 16:i + 16 + dlen])
 
 
 class StreamDemux:

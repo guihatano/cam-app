@@ -11,7 +11,7 @@ Interface web leve para câmera IP **iCSee / XM (X6E-WEQ)** — visualização a
 - **Gravações** — timeline do dia, como no app iCSee:
   - régua vertical (recente em cima) com a gravação contínua e os eventos de movimento/alarme destacados; ‹ › e seletor de data para trocar de dia
   - cursor fixo com o horário: role e solte (ou toque num ponto) para tocar dali
-  - ao lado, a fila de cards dos eventos com a **foto que a câmera tira em cada evento** (nas mesmas lentes do player: uma, trocando com ⇅, ou as duas lado a lado em tela larga), hora e duração; a fila anda junto com a régua, deixando ao lado do cursor o card do horário do cursor, e também pode ser arrastada. Tocar no card toca o evento
+  - ao lado, a fila de cards, como no iCSee: um por evento, com a **foto que a câmera tira no evento** (faixa verde-azulada), e um por arquivo da gravação contínua, com o **primeiro quadro do vídeo** (nas mesmas lentes do player: uma, trocando com ⇅, ou as duas lado a lado em tela larga), hora e duração; a fila anda junto com a régua, deixando ao lado do cursor o card do horário do cursor, e também pode ser arrastada. Tocar no card toca o evento
   - a reprodução começa em ~2 s de qualquer horário e segue sozinha de um arquivo para o outro, pulando buracos; no dia de hoje, espera as gravações novas. No celular, o HEVC da câmera é só reempacotado; no PC, o servidor converte para H.264 enquanto transmite
   - velocidade 1x/2x/4x, ±30 s, foto do momento e **⬇ Baixar** o arquivo em MP4 (H.264)
 - **Login** — autenticação por sessão protegendo todas as rotas, com opção "Lembrar de mim" (30 dias)
@@ -119,5 +119,5 @@ journalctl -u cam-app -f          # logs
 - Tocar uma gravação não grava nada em disco: o vídeo vem da câmera em streaming. Só um stream de gravação fica aberto por vez, então dois aparelhos assistindo gravações ao mesmo tempo derrubam um ao outro.
 - **Gravação no PC** (navegador sem HEVC): o servidor decodifica o HEVC 2304×2592 da câmera e converte para H.264 640×720. Num Armbian com 8 núcleos Cortex-A53, converte a ~1,6x o tempo real usando quase todos os núcleos, por isso só 1x (2x/4x somem) e o ffmpeg roda com `nice`. No celular não há conversão.
 - **⬇ Baixar** leva ~50 s na primeira vez para um arquivo de 5 min (download + transcode para H.264); depois é instantâneo, pelo cache em `recordings/`. Cada arquivo em cache ocupa ~27 MB.
-- As **fotos de evento** ficam em cache em `recordings/thumbs/` (uma foto por evento, ~2,5 MB por dia). Na primeira vez que um dia é aberto, elas aparecem aos poucos (a câmera entrega uma por vez).
+- As **fotos dos cards** ficam em cache em `recordings/thumbs/`: as de evento (~2,5 MB por dia) e as da gravação contínua (~70 KB por arquivo de 5 min, até ~20 MB por dia se o dia inteiro for visto). As da gravação contínua o servidor gera baixando só o começo de cada arquivo e decodificando um quadro (~2–4 s por foto no Armbian). Só são pedidas as fotos dos cards que ficam na tela, então na primeira vez elas aparecem aos poucos.
 - Apague `recordings/` quando quiser liberar espaço.

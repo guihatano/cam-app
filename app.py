@@ -820,6 +820,80 @@ def api_thumb():
     resp = send_file(path, mimetype="image/jpeg")
     resp.headers["Cache-Control"] = "max-age=31536000, immutable"
     return resp
+
+
+def _frame_cmd():
+    # 1º quadro do arquivo (I-frame HEVC 2304x2592) -> JPEG 640x720, o mesmo formato
+    # das fotos de evento da câmera (duas lentes empilhadas). Um quadro só: ~0,2 s de
+    # CPU num núcleo x86, ~1 s num Cortex-A53. nice: não disputa com o resto.
+    return [
+        "nice", "-n", "10",
+        "ffmpeg", "-loglevel", "error",
+        "-f", "hevc", "-i", "pipe:0", "-frames:v", "1",
+        "-vf", "scale=640:720", "-q:v", "5",
+        "-f", "image2", "-c:v", "mjpeg", "pipe:1",
+    ]
+
+
+def _download_first_iframe(rec):
+    with XMEyeClient(CAMERA_HOST) as client:
+        if not client.login(CAMERA_USER, CAMERA_PASS):
+            raise CameraLoginError("Camera login failed")
+        return client.download_first_iframe(rec["filename"], rec["start"], rec["end"])
+
+
+@app.route("/api/frame")
+def api_frame():
+    """Foto do arquivo de gravação que começa em ``ts``: o 1º quadro do vídeo, para
+    os cards da gravação contínua (que não têm foto de evento), como no iCSee.
+
+    Como no /api/thumb, o arquivo vem da lista da própria câmera e o nome em disco
+    do horário validado. Gera uma vez (baixa só o 1º I-frame e decodifica) e guarda
+    em THUMBS_DIR.
+    """
+    try:
+        ts = _parse_ts(request.args.get("ts", ""))
+    except ValueError:
+        return "ts inválido", 400
+
+    path = os.path.join(THUMBS_DIR, ts.strftime("%Y-%m-%d_%H-%M-%S") + "_v.jpg")
+    if not os.path.exists(path):
+        try:
+            recordings = _day_recordings(ts.date(), need=ts)
+        except CameraLoginError:
+            return "Falha no login da câmera", 502
+        except Exception as e:
+            return f"Erro ao listar gravações: {e}", 502
+        key = ts.strftime(TS_FMT)
+        rec = next((r for r in recordings if r["start"] == key), None)
+        if not rec:
+            return "Gravação não encontrada", 404
+        with _thumb_lock:
+            if not os.path.exists(path):
+                try:
+                    iframe = _download_first_iframe(rec)
+                except Exception as e:
+                    return f"Erro ao baixar o vídeo: {e}", 502
+                if not iframe:
+                    return "A câmera não enviou vídeo", 502
+                try:
+                    jpeg = subprocess.run(_frame_cmd(), input=iframe, capture_output=True,
+                                          timeout=30).stdout
+                except subprocess.TimeoutExpired:
+                    return "Demorou demais para gerar a foto", 502
+                if not jpeg.startswith(b"\xff\xd8"):
+                    return "Não foi possível gerar a foto", 502
+                os.makedirs(THUMBS_DIR, exist_ok=True)
+                tmp = path + ".part"
+                with open(tmp, "wb") as f:
+                    f.write(jpeg)
+                os.replace(tmp, path)
+
+    resp = send_file(path, mimetype="image/jpeg")
+    resp.headers["Cache-Control"] = "max-age=31536000, immutable"
+    return resp
+
+
 _playback_locks = {}
 _playback_locks_guard = threading.Lock()
 
