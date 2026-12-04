@@ -25,7 +25,20 @@ def test_player_uses_mse_with_hevc_codec(auth_client):
 
     assert 'id="playback-feed"' in html
     assert "HEVC_CODEC = 'hvc1.1.6.L63'" in html
-    assert "/api/stream?start=" in html
+    assert "fetch('/api/stream?' + q" in html
+
+
+@needs_node
+def test_player_prefers_hevc_then_server_h264(auth_client):
+    html = index_html(auth_client)
+    mimes = "globalThis.STREAM_MIME = { hevc: 'HEVC', h264: 'H264' }"
+
+    picks = run_js(html, ["pickCodec"],
+                   f"({mimes}, [pickCodec(m => true), pickCodec(m => m === 'H264'), pickCodec(m => false)])")
+
+    assert picks == ["hevc", "h264", None]
+    assert "h264: 'video/mp4; codecs=\"avc1.42E01F\"'" in html  # baseline 3.1, como o servidor gera
+    assert "codec: pb.codec" in html  # o pedido do stream leva o codec escolhido
 
 
 def test_player_has_own_controls_instead_of_native(auth_client):

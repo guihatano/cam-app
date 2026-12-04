@@ -48,8 +48,8 @@ No cam-app, antes desta mudança:
 ### Premissas
 
 1. A câmera grava contínuo, em HEVC/H.265, com as duas lentes empilhadas num frame só (2304×2592). Em eventos de movimento, ela corta o arquivo regular, grava arquivos `[M]` e tira **fotos JPG** (`/idea1/...[M]...jpg`, 640×720, ~64 KB, uma a cada ~5 s de evento), listáveis com `OPFileQuery` `Type: "jpg"`. Medido em 2026-12-02: 53 eventos de 10–47 s.
-2. Navegador-alvo único: Chrome no Android, que decodifica HEVC (`hvc1`) por hardware (gate aprovado). Outros navegadores **não** são alvo. Neles, a gravação mostra um aviso e só o "Baixar" funciona. O ao vivo (MJPEG) continua funcionando em qualquer navegador.
-3. Nada de transcodar no caminho de streaming. As miniaturas são as fotos da própria câmera, então nada é decodificado no servidor.
+2. Navegador principal: Chrome no Android, que decodifica HEVC (`hvc1`) por hardware (gate aprovado). Navegador sem HEVC (PC) também toca, com o servidor convertendo para H.264 (ver 3). O ao vivo (MJPEG) continua funcionando em qualquer navegador.
+3. Para o celular, nada de transcodar no streaming: o HEVC só é reempacotado. Para navegador sem HEVC, o servidor converte para H.264 720p (`/api/stream?codec=h264`), por decisão do usuário em 2026-12-03 depois de ver o aviso no PC. Medido no servidor (8x Cortex-A53): ~1,6x o tempo real usando quase todos os núcleos, então no PC só 1x (2x/4x somem) e o ffmpeg roda com `nice`. As miniaturas são as fotos da própria câmera.
 4. Escrita em disco: só o cache de miniaturas em `recordings/thumbs/` (~8 MB/dia, pode ser apagado a qualquer momento, como o cache de MP4). O stream continua só em memória.
 5. Sem dependências novas (nem Python nem JS). Front continua em JS puro dentro de `templates/index.html`.
 6. Continua em HTTP puro na LAN, com o login atual protegendo as rotas novas.
@@ -160,7 +160,7 @@ Celular em pé, aba "Gravações" (na aba "Ao vivo" o player mostra as duas lent
 - Tocar num buraco sem gravação leva ao próximo trecho gravado (o servidor resolve). Depois do último trecho do dia, mostra "Sem gravações depois deste horário".
 - Ao abrir "Gravações" ou trocar de dia, carrega `/api/recordings` daquele dia e posiciona o cursor na gravação mais recente, **sem autoplay**.
 - O card mostra a foto recortada na lente selecionada no player (metade de cima ou de baixo da foto 640×720) e acompanha a troca de lente.
-- Navegador sem HEVC: escolher um horário mostra no player "Este navegador não reproduz HEVC. Use Chrome no Android ou baixe o trecho." Timeline e cards continuam funcionando.
+- Navegador sem HEVC: o player pede H.264 convertido pelo servidor (640×720, só 1x; a foto 📷 sai em 640×360). Navegador sem MSE nem H.264: o player mostra "Este navegador não reproduz as gravações. Use o Chrome ou baixe o trecho."
 
 ## Project Structure
 
@@ -262,8 +262,8 @@ def group_events(recordings, pictures, gap=2):
 8. ‹ › troca o dia.
 9. 1x/2x/4x, ±30 s, snapshot e "⬇ Baixar" funcionam.
 10. `/api/recordings` devolve `type` e `events`. `/api/thumb` serve a foto com cache em disco e nunca aceita nome de arquivo.
-11. Streaming não transcoda e não escreve em disco. Após fechar a aba ou trocar de horário, o servidor encerra ffmpeg e conexão DVRIP em ≤ 5 s.
-12. Navegador sem HEVC mostra o aviso na gravação. Ao vivo, timeline, cards e "Baixar" seguem funcionando.
+11. Streaming não escreve em disco e só transcoda para navegador sem HEVC. Após fechar a aba ou trocar de horário, o servidor encerra ffmpeg e conexão DVRIP em ≤ 5 s.
+12. Navegador sem HEVC toca a gravação em H.264 convertido pelo servidor, em 1x.
 13. `venv/bin/python -m pytest -q` passa.
 
 ## Riscos

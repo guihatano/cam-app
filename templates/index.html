@@ -781,11 +781,15 @@
 
     // ── Player de gravações (MSE) ─────────────────
     // O servidor manda o HEVC da câmera reempacotado em MP4 fragmentado, sem
-    // transcodificar; o Chrome do Android decodifica. Tempo de mídia = segundo do
+    // transcodificar; o Chrome do Android decodifica. Navegador sem HEVC (PC) pede
+    // codec=h264 e o servidor converte (720p, só 1x). Tempo de mídia = segundo do
     // dia: timestampOffset = segundo do X-Stream-Start, então video.currentTime já é
     // o horário gravado (cursor da régua, ±30 s e buracos saem disso).
     const HEVC_CODEC = 'hvc1.1.6.L63';  // spike C-0002, testado no Chrome Android
-    const HEVC_MIME = `video/mp4; codecs="${HEVC_CODEC}"`;
+    const STREAM_MIME = {
+      hevc: `video/mp4; codecs="${HEVC_CODEC}"`,
+      h264: 'video/mp4; codecs="avc1.42E01F"',  // _transcode_cmd do servidor: baseline 3.1
+    };
     const BUFFER_AHEAD_MAX = 90;     // s à frente: para de ler o stream
     const BUFFER_AHEAD_RESUME = 60;  // s à frente: volta a ler
     const BUFFER_BEHIND_KEEP = 30;   // s para trás mantidos no buffer
@@ -802,12 +806,15 @@
       date: null,
       streamStart: null,
       streamEnd: null,
+      codec: null,        // 'hevc' (reempacotado) ou 'h264' (convertido no servidor)
       waitingNew: false,  // hoje, no fim do gravado: esperando a câmera fechar o próximo arquivo
       dayEnded: false,    // dia passado: não há mais gravação depois do que está no buffer
     };
 
-    function supportsHevc() {
-      return !!(window.MediaSource && MediaSource.isTypeSupported(HEVC_MIME));
+    // HEVC sem conversão se o navegador decodifica (Chrome do Android); senão H.264
+    // convertido pelo servidor; null se o navegador não toca nenhum dos dois
+    function pickCodec(isSupported) {
+      return ['hevc', 'h264'].find(c => isSupported(STREAM_MIME[c])) || null;
     }
 
     // "YYYY-MM-DD HH:MM:SS" -> segundos desde 00:00
@@ -954,7 +961,8 @@
     async function fetchInto(session, startTs) {
       const ctrl = new AbortController();
       pb.abort = ctrl;
-      const resp = await fetch('/api/stream?start=' + encodeURIComponent(startTs), { signal: ctrl.signal });
+      const q = new URLSearchParams({ start: startTs, codec: pb.codec });
+      const resp = await fetch('/api/stream?' + q, { signal: ctrl.signal });
       if (session !== pb.session) return false;
       if (!resp.ok) {
         const err = new Error((await resp.text()) || ('HTTP ' + resp.status));
@@ -995,10 +1003,14 @@
       document.getElementById('pb-clock').textContent = startTs.slice(11, 19);
       const session = pb.session;
       pb.date = startTs.slice(0, 10);
-      if (!supportsHevc()) {
-        showPbOverlay('Este navegador não reproduz HEVC. Use Chrome no Android ou baixe o trecho.');
+      pb.codec = window.MediaSource ? pickCodec(m => MediaSource.isTypeSupported(m)) : null;
+      if (!pb.codec) {
+        showPbOverlay('Este navegador não reproduz as gravações. Use o Chrome ou baixe o trecho.');
         return;
       }
+      // Convertendo no servidor (~1,6x o tempo real): só 1x
+      document.getElementById('speed').style.display = pb.codec === 'h264' ? 'none' : '';
+      if (pb.codec === 'h264') setSpeed(1);
       showPbOverlay('Carregando...');
       const ms = new MediaSource();
       pb.ms = ms;
@@ -1006,7 +1018,7 @@
       await new Promise(resolve => ms.addEventListener('sourceopen', resolve, { once: true }));
       if (session !== pb.session) return;
       URL.revokeObjectURL(pb.video.src);
-      pb.sb = ms.addSourceBuffer(HEVC_MIME);
+      pb.sb = ms.addSourceBuffer(STREAM_MIME[pb.codec]);
       streamLoop(session, startTs);
     }
 
@@ -1133,7 +1145,8 @@
       }
     }
 
-    // Foto da gravação em resolução cheia: a metade do quadro da lente do player
+    // Foto da gravação na resolução do vídeo (cheia no HEVC, 640x360 convertido):
+    // a metade do quadro da lente do player
     // (as duas lado a lado se o player mostra as duas)
     function recSnapshot() {
       const v = pb.video, vw = v.videoWidth, vh = v.videoHeight;

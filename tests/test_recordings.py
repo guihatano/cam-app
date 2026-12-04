@@ -162,6 +162,8 @@ def fake_camera(monkeypatch):
     StreamingFake.block = False
     monkeypatch.setattr(app_module, "XMEyeClient", StreamingFake)
     monkeypatch.setattr(app_module, "_remux_cmd", lambda: ["cat"])
+    # conversão falsa: marca o corpo para o teste saber qual comando rodou
+    monkeypatch.setattr(app_module, "_transcode_cmd", lambda: ["sh", "-c", "printf H264; exec cat"])
     return StreamingFake
 
 
@@ -264,6 +266,46 @@ def test_stream_returns_remuxed_body_from_iframe_before_start(auth_client, fake_
     assert resp.get_data() == b"".join(v for _, v in gops)  # sem o P-frame órfão
     assert popen_spy[0].wait(2) is not None
     assert cam.disconnected.is_set()
+
+
+def test_stream_h264_body_comes_from_transcoder(auth_client, fake_camera):
+    resp = auth_client.get("/api/stream", query_string={"start": "2024-05-10 14:37:00",
+                                                        "codec": "h264"})
+
+    assert resp.status_code == 200
+    assert resp.headers["X-Stream-Start"] == "2024-05-10 14:36:57"
+    _, gops = xm_gops(dt("14:36:57"), 6, step=3)
+    assert resp.get_data() == b"H264" + b"".join(v for _, v in gops)
+
+
+def test_stream_hevc_codec_is_remuxed(auth_client, fake_camera):
+    resp = auth_client.get("/api/stream", query_string={"start": "2024-05-10 14:37:00",
+                                                        "codec": "hevc"})
+
+    assert resp.status_code == 200
+    assert not resp.get_data().startswith(b"H264")
+
+
+def test_stream_rejects_unknown_codec(auth_client, fake_camera):
+    resp = auth_client.get("/api/stream", query_string={"start": "2024-05-10 14:37:00",
+                                                        "codec": "vp9"})
+
+    assert resp.status_code == 400
+    assert fake_camera.instances == []
+
+
+def test_transcode_cmd_matches_browser_h264_codec():
+    cmd = app_module._transcode_cmd()
+    remux = app_module._remux_cmd()
+
+    assert cmd[:3] == ["nice", "-n", "10"]  # não disputa CPU com o resto do app
+    assert cmd[cmd.index("-i") - 4:cmd.index("-i") + 2] == remux[remux.index("-i") - 4:remux.index("-i") + 2]
+    assert cmd[cmd.index("-c:v") + 1] == "libx264"
+    # o navegador abre o SourceBuffer como avc1.42E01F: baseline, nível 3.1
+    assert cmd[cmd.index("-profile:v") + 1] == "baseline"
+    assert cmd[cmd.index("-level:v") + 1] == "3.1"
+    assert "scale=-2:720" in cmd
+    assert cmd[-6:] == remux[-6:]  # mesmo MP4 fragmentado no stdout
 
 
 def test_stream_camera_start_not_before_file_start(auth_client, fake_camera):

@@ -499,6 +499,7 @@ def api_recordings():
 
 # ── Streaming da timeline ─────────────────────────────────────────────────────
 # Câmera (DVRIP) → StreamDemux → fila em memória → ffmpeg (remux -c copy) → HTTP.
+# Navegador sem HEVC (PC) pede codec=h264 e o ffmpeg converte em vez de reempacotar.
 # Detalhes medidos no spike C-0002 (.harn/devy/changes/C-0002-timeline-gravacoes/spike.md).
 
 # fps real das gravações. O header XM diz 12, mas a câmera grava 12,5: com 12,
@@ -530,21 +531,48 @@ def _remux_cmd():
     ]
 
 
+def _transcode_cmd():
+    # Para navegador sem HEVC: H.264 720p (as duas lentes empilhadas, 640x720).
+    # Decodificar o HEVC 2304x2592 é ~90% do custo; no servidor (8x Cortex-A53) roda
+    # a ~1,6x o tempo real usando quase todos os núcleos, então o PC só toca em 1x.
+    # nice: o ao vivo e a API não ficam sem CPU. Baseline 3.1 = o avc1.42E01F que o
+    # navegador abre. GOP de 3 s como o da câmera: o MSE apaga o buffer antigo até o
+    # próximo I-frame, e um GOP longo apagaria o que está tocando.
+    return [
+        "nice", "-n", "10",
+        "ffmpeg", "-loglevel", "error",
+        "-probesize", "262144", "-analyzeduration", "0",
+        "-f", "hevc", "-r", str(RECORD_FPS), "-i", "pipe:0",
+        "-vf", "scale=-2:720",
+        "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
+        "-profile:v", "baseline", "-level:v", "3.1", "-pix_fmt", "yuv420p",
+        "-crf", "28", "-g", str(round(RECORD_FPS * 3)),
+        "-movflags", "frag_keyframe+empty_moov+default_base_moof",
+        "-frag_duration", "1000000",
+        "-f", "mp4", "pipe:1",
+    ]
+
+
+STREAM_CODECS = ("hevc", "h264")
+
+
 class _StreamStopped(Exception):
     pass
 
 
 class RecordingStream:
-    """Transmite um arquivo da câmera a partir de um horário, como MP4 fragmentado HEVC.
+    """Transmite um arquivo da câmera a partir de um horário, como MP4 fragmentado
+    (HEVC reempacotado, ou H.264 convertido com codec="h264").
 
     A câmera é lida sempre na velocidade máxima (no spike, pausar a leitura do
     socket por 15 s travou o playback), e o que o navegador ainda não consumiu fica
     numa fila em memória. O backpressure do navegador só atrasa o ffmpeg.
     """
 
-    def __init__(self, rec, start):
+    def __init__(self, rec, start, codec="hevc"):
         self.rec = rec
         self.start = start
+        self.codec = codec
         self.first_ts = None
         self.error = None
         self.ready = threading.Event()  # 1º I-frame entregue ao ffmpeg, ou a leitura acabou
@@ -568,7 +596,8 @@ class RecordingStream:
             if self._stopped:
                 raise _StreamStopped()
             self._proc = subprocess.Popen(
-                _remux_cmd(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                _transcode_cmd() if self.codec == "h264" else _remux_cmd(),
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
             )
             self.first_ts = ts
@@ -694,6 +723,9 @@ def api_stream():
         start = _parse_ts(request.args.get("start", ""))
     except ValueError:
         return "start inválido", 400
+    codec = request.args.get("codec", "hevc")
+    if codec not in STREAM_CODECS:
+        return "codec inválido", 400
 
     try:
         recordings = _day_recordings(start.date(), need=start)
@@ -707,7 +739,7 @@ def api_stream():
         return "Sem gravações depois deste horário", 404
     rec, effective = found
 
-    stream = RecordingStream(rec, effective)
+    stream = RecordingStream(rec, effective, codec)
     _activate_stream(stream)
     stream.begin()
     got = stream.ready.wait(STREAM_FIRST_FRAME_TIMEOUT)
@@ -722,7 +754,7 @@ def api_stream():
             return f"Erro no playback: {error}", 502
         return "A câmera não enviou vídeo para este horário", 502
 
-    print(f"[stream] {rec['filename'].rsplit('/', 1)[-1]} a partir de {stream.first_ts}")
+    print(f"[stream] {rec['filename'].rsplit('/', 1)[-1]} a partir de {stream.first_ts} ({codec})")
     resp = Response(stream.iter_body(), mimetype="video/mp4", headers={
         "X-Stream-Start": stream.first_ts.strftime(TS_FMT),
         "X-Stream-End": rec["end"],

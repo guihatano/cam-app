@@ -6,13 +6,13 @@ Interface web leve para câmera IP **iCSee / XM (X6E-WEQ)** — visualização a
 
 - **Player único no topo** — fica fixo ao rolar e é compartilhado pelas abas: mostra o ao vivo por padrão e a gravação toca no mesmo lugar ("● Ao vivo" volta). Na aba **Ao vivo** aparecem as duas lentes (lado a lado em telas largas, empilhadas no celular em pé, sempre cabendo na altura da tela); na aba **Gravações**, uma lente por vez (⇅ troca) para sobrar espaço para a timeline, ou as duas lado a lado em tela larga. Toque numa lente para abri-la em tela cheia (em paisagem, se o celular deixar)
 - **Ao vivo** — stream MJPEG a partir do RTSP da câmera, com botão de qualidade SD (substream, leve) / HD (stream principal reduzido, mais CPU no servidor). A captura só roda enquanto alguém está assistindo. Zoom digital independente por lente
-- **Snapshot** — captura um quadro em JPEG (no ao vivo, da câmera; na gravação, do momento que está tocando, em resolução cheia)
+- **Snapshot** — captura um quadro em JPEG (no ao vivo, da câmera; na gravação, do momento que está tocando, em resolução cheia no celular)
 - **PTZ** — mover a câmera (pan/tilt) e zoom via ONVIF, com "segurar para mover"
 - **Gravações** — timeline do dia, como no app iCSee:
   - régua vertical (recente em cima) com a gravação contínua e os eventos de movimento/alarme destacados; ‹ › e seletor de data para trocar de dia
   - cursor fixo com o horário: role e solte (ou toque num ponto) para tocar dali
   - ao lado, a fila de cards dos eventos com a **foto que a câmera tira em cada evento**, hora e duração; a fila anda junto com a régua, deixando ao lado do cursor o card do horário do cursor, e também pode ser arrastada. Tocar no card toca o evento
-  - a reprodução começa em ~2 s de qualquer horário, sem transcodificar (o HEVC da câmera é só reempacotado), e segue sozinha de um arquivo para o outro, pulando buracos; no dia de hoje, espera as gravações novas
+  - a reprodução começa em ~2 s de qualquer horário e segue sozinha de um arquivo para o outro, pulando buracos; no dia de hoje, espera as gravações novas. No celular, o HEVC da câmera é só reempacotado; no PC, o servidor converte para H.264 enquanto transmite
   - velocidade 1x/2x/4x, ±30 s, foto do momento e **⬇ Baixar** o arquivo em MP4 (H.264)
 - **Login** — autenticação por sessão protegendo todas as rotas, com opção "Lembrar de mim" (30 dias)
 
@@ -21,7 +21,7 @@ Interface web leve para câmera IP **iCSee / XM (X6E-WEQ)** — visualização a
 - Python 3.9+
 - **ffmpeg** instalado e no `PATH` (necessário para tocar e baixar as gravações)
 - Uma câmera iCSee/XM na mesma rede, com RTSP, ONVIF (porta 8899) e XMEye (porta 34567) acessíveis
-- Para **tocar gravações**, um navegador que decodifique **HEVC (H.265)** — testado no Chrome do Android. Nos outros navegadores aparece um aviso no player; ao vivo, timeline, fotos dos eventos e download continuam funcionando
+- Para **tocar gravações** sem conversão, um navegador que decodifique **HEVC (H.265)** — testado no Chrome do Android. Nos outros (ex: Chrome/Firefox no PC), o servidor converte para H.264 720p enquanto transmite: toca só em 1x e pesa na CPU do servidor (ver Notas)
 
 Instalar o ffmpeg (Ubuntu/Debian):
 
@@ -117,6 +117,7 @@ journalctl -u cam-app -f          # logs
 
 - O app roda em **HTTP puro** — adequado para uso na LAN. As credenciais e o cookie de sessão trafegam em claro: quem capturar o tráfego da rede pode copiar o cookie e usá-lo enquanto ele valer (até 30 dias com "Lembrar de mim"). Se for expor fora de casa, use um proxy reverso com HTTPS.
 - Tocar uma gravação não grava nada em disco: o vídeo vem da câmera em streaming. Só um stream de gravação fica aberto por vez, então dois aparelhos assistindo gravações ao mesmo tempo derrubam um ao outro.
+- **Gravação no PC** (navegador sem HEVC): o servidor decodifica o HEVC 2304×2592 da câmera e converte para H.264 640×720. Num Armbian com 8 núcleos Cortex-A53, converte a ~1,6x o tempo real usando quase todos os núcleos, por isso só 1x (2x/4x somem) e o ffmpeg roda com `nice`. No celular não há conversão.
 - **⬇ Baixar** leva ~50 s na primeira vez para um arquivo de 5 min (download + transcode para H.264); depois é instantâneo, pelo cache em `recordings/`. Cada arquivo em cache ocupa ~27 MB.
 - As **fotos de evento** ficam em cache em `recordings/thumbs/` (uma foto por evento, ~2,5 MB por dia). Na primeira vez que um dia é aberto, elas aparecem aos poucos (a câmera entrega uma por vez).
 - Apague `recordings/` quando quiser liberar espaço.
